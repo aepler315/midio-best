@@ -2669,17 +2669,17 @@ export class BiomeManager {
     for (let i = 0; i < 3; i++) {
       const x = ((i * 480 - scrollX) % (canvas.width + 400) + canvas.width + 400) % (canvas.width + 400) - 200;
       const cy = canvas.height * (0.3 + 0.2 * i);
-      // Wider, softer radial fill stands in for the old blur(6px) pass --
-      // same soft-edged look, no per-frame offscreen-layer/GPU-flush cost.
-      const rx = 220, ry = 130;
-      const g = ctx.createRadialGradient(x, cy, 0, x, cy, Math.max(rx, ry));
+      // Scale the gradient with the veil so it reaches transparency on both axes.
+      ctx.save();
+      ctx.translate(x, cy);
+      ctx.scale(220, 130);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
       g.addColorStop(0, 'rgba(255,255,255,1)');
       g.addColorStop(0.6, 'rgba(255,255,255,0.6)');
       g.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(x, cy, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(-1, -1, 2, 2);
+      ctx.restore();
     }
     ctx.restore();
 
