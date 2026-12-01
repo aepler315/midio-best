@@ -14,7 +14,9 @@
 import { MIDIO_MESH, BROSHI_BODY, BROSHI_HEAD, BROSHI_EYE, BROSHI_TAIL, MIDASUS_MESH } from '../render/meshes.js';
 import { computeRestLengths, drawMeshPart, drawGlowHalo } from '../render/MeshDrawer.js';
 import { spectralHue } from '../render/stellar.js';
+import { MIDIO_IDENTITY_HUE, broshiSurfaceHue, midasusSurfaceHue } from '../render/ColorLaw.js';
 import { spectralTokens } from '../render/spectral.js';
+import { drawGalacticPlane, drawRingSystem } from '../render/StellarSystem.js';
 import { mulberry32, clamp } from '../utils/math.js';
 
 export const STAR_COUNT = 140;
@@ -26,7 +28,7 @@ const STAR_TWINKLE_PERIOD_SEC = 3.2;
 export function trioLayout(w = 1280, h = 720) {
   return {
     midasus: { x: w * 0.78, y: h * 0.70, scale: 3.1 },
-    midio:   { x: w * 0.50, y: h * 0.78, scale: 2.2 },
+    midio:   { x: w * 0.50, y: h * 0.90, scale: 2.2 },
     broshi:  { x: w * 0.22, y: h * 0.80, scale: 1.9 },
   };
 }
@@ -42,10 +44,10 @@ export function buildBackdropLayout(seed = 1, w = 1280, h = 720) {
       // as sky. A 0.72 cut left the lower third empty and the field looked
       // like a cluster hovering in the middle of the title.
       y: rand() * h,
-      r: 0.4 + rand() * 1.3,
+      r: 0.3 + rand() ** 3 * 1.1,
       phase: rand() * Math.PI * 2,
       speed: 0.6 + rand() * 1.4,
-      hue: rand() < 0.5 ? 0 : 200 + rand() * 60, // warm gold vs cool blue
+      hue: rand() < 0.42 ? 36 : 206 + rand() * 14,
     });
   }
   const nebulae = [];
@@ -54,7 +56,7 @@ export function buildBackdropLayout(seed = 1, w = 1280, h = 720) {
       x: rand() * w,
       y: rand() * h * 0.6,
       r: 120 + rand() * 160,
-      hue: rand() * 360,
+      hue: rand() < 0.6 ? 209 : 34,
       alpha: 0.05 + rand() * 0.05,
     });
   }
@@ -89,8 +91,9 @@ export class TitleBackdrop {
   draw(ctx, tSec) {
     const { width: w, height: h } = this;
     ctx.save();
-    this._drawNebula(ctx, tSec);
+    if (!drawGalacticPlane(ctx, w, h, 1)) this._drawNebula(ctx, tSec);
     this._drawStars(ctx, tSec);
+    drawRingSystem(ctx, w * 0.835, h * 0.265, Math.min(w * 0.042, h * 0.087), tSec);
     this._drawTrio(ctx, tSec);
     ctx.restore();
   }
@@ -111,8 +114,8 @@ export class TitleBackdrop {
     ctx.globalCompositeOperation = 'lighter';
     for (const s of this.layout.stars) {
       const tw = 0.5 + 0.5 * Math.sin(tSec * s.speed * 2 + s.phase);
-      const alpha = 0.25 + 0.55 * tw;
-      ctx.fillStyle = `hsla(${s.hue.toFixed(0)},70%,${(70 + 20 * tw).toFixed(0)}%,${alpha.toFixed(3)})`;
+      const alpha = 0.19 + 0.33 * tw;
+      ctx.fillStyle = `hsla(${s.hue.toFixed(0)},34%,${(78 + 14 * tw).toFixed(0)}%,${alpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(s.x, s.y, s.r * (0.7 + 0.5 * tw), 0, Math.PI * 2);
       ctx.fill();
@@ -135,7 +138,7 @@ export class TitleBackdrop {
     const layout = trioLayout(this.width, this.height);
 
     // Midasus: the hexagram, stage-right.
-    const midasusHue = rot(spectralHue(0));
+    const midasusHue = midasusSurfaceHue(rot(spectralHue(0)));
     const mx = layout.midasus.x, my = layout.midasus.y + driftY(0);
     const mScale = layout.midasus.scale * breathe(0);
     drawGlowHalo(ctx, mx, my, 30 * mScale, 30 * mScale, midasusHue, 0.5, { sat: 58, light: 78 });
@@ -144,7 +147,7 @@ export class TitleBackdrop {
     }, midasusHue, { satBase: 58, lightBase: 70, outline: true });
 
     // Midio: the crystal-obelisk, center-front of the stage.
-    const midioHue = rot(spectralHue(7));
+    const midioHue = MIDIO_IDENTITY_HUE;
     const jx = layout.midio.x, jy = layout.midio.y + driftY(1.3);
     const jScale = layout.midio.scale * breathe(1.3);
     drawGlowHalo(ctx, jx, jy, 26 * jScale, 30 * jScale, midioHue, 0.45, { sat: 60, light: 76 });
@@ -153,7 +156,7 @@ export class TitleBackdrop {
     }, midioHue, { satBase: 60, lightBase: 68, outline: true });
 
     // Broshi: the comet star, stage-left, raked forward.
-    const broshiHue = rot(spectralHue(2));
+    const broshiHue = broshiSurfaceHue(rot(spectralHue(2)));
     const bx = layout.broshi.x, by = layout.broshi.y + driftY(2.1);
     const bScale = layout.broshi.scale * breathe(2.1);
     const group = { tx: bx, ty: by, rot: 0.12, scaleX: bScale, scaleY: bScale };
@@ -161,8 +164,6 @@ export class TitleBackdrop {
     drawMeshPart(ctx, BROSHI_BODY, this._broshiBodyRest, group, broshiHue, { satBase: 40, lightBase: 66, outline: true });
     drawMeshPart(ctx, BROSHI_HEAD, this._broshiHeadRest, group, broshiHue, { satBase: 40, lightBase: 66, outline: true });
     drawMeshPart(ctx, BROSHI_EYE, this._broshiEyeRest, group, broshiHue, { satBase: 30, lightBase: 15, alpha: 0.9 });
-    const tailTip = { x: -48 * bScale, y: -6 * bScale };
-    const tailMesh = { vertices: [{ x: -26 * bScale, y: -16 * bScale }, tailTip], edges: [[0, 1]] };
-    drawMeshPart(ctx, tailMesh, this._broshiTailRest, group, broshiHue - 10, { satBase: 24, lightBase: 48, widthBase: 1.2 });
+    drawMeshPart(ctx, BROSHI_TAIL, this._broshiTailRest, group, broshiHue - 10, { satBase: 24, lightBase: 48, widthBase: 1.2 });
   }
 }

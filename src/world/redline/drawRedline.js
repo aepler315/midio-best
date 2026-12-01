@@ -31,11 +31,12 @@ export function drawRedlineWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
   // draw function without carrying these calls along.
   mgr.drawDeepSky(ctx, skyVoyage, canvas);
   const skyA = styleDials(mgr.visualStyle).skyWireAlpha ?? 1;
-  if (phenomenaFull && skyA > 0.02) {
+  if (skyA > 0.02) {
     const nightAlphaMul = (1 + 1.2 * 0.6) * Math.max(0.25, skyA);
     mgr.weaver.draw(ctx, canvas, mgr.reducedFlash, nightAlphaMul);
   }
   if (phenomenaFull) mgr.meteors.draw(ctx, canvas, mgr.reducedFlash);
+  mgr._drawRingSystem(ctx, canvas);
 
   // Big sun or moon — always a dominant presence on the horizon.
   const sunUp = (dn.sunAlt ?? 0) > 0.01;

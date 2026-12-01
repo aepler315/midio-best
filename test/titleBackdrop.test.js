@@ -30,10 +30,10 @@ test('stars fill the entire stage, including behind the trio', () => {
   assert.ok(high >= 12, `expected stars in the upper sky, got ${high}`);
 });
 
-test('nebula hues span the wheel and stay faint', () => {
+test('the loading fallback uses faint warm dust and cool reflection clouds', () => {
   const { nebulae } = buildBackdropLayout(3, 1280, 720);
   for (const n of nebulae) {
-    assert.ok(n.hue >= 0 && n.hue < 360, `nebula hue out of range: ${n.hue}`);
+    assert.ok([34, 209].includes(n.hue), `unexpected nebula hue: ${n.hue}`);
     assert.ok(n.alpha > 0 && n.alpha <= 0.12, `nebula should be a faint wash, got alpha ${n.alpha}`);
   }
 });

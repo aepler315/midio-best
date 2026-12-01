@@ -64,6 +64,29 @@ const ANCHOR_MIN_CONFIDENCE = 0.05; // below this the anchor is treated as absen
 // of three characters each pulsing to their own private clock.
 const SWELL_GAIN = 0.38;
 
+// Two overlapping actions per part. Columns are entrance beat, duration
+// in beats, travel in stage pixels, lift in pixels, bank in degrees, squash.
+// Midio conducts from his feet, Broshi can crouch and spring, and Midasus
+// carries the same accent through the air. The space between actions is
+// intentional, so the normal note choreography still gets the stage.
+const SCORES = [
+  [ // Relay: a forward bow passes through a two-step and a rising bank.
+    [[0, 2, 13, 0, 16, .10], [3.5, 2, -9, 0, -8, -.05]],
+    [[.75, 1.5, -15, 0, -12, .20], [1.75, 2, 37, 26, 9, -.12]],
+    [[2, 2.75, 64, 42, 17, 0], [4, 2.5, -35, -16, -11, 0]],
+  ],
+  [ // Counterbalance: the two grounded bodies brace while she sweeps past.
+    [[.5, 3.25, -24, 0, -14, .15], [3.75, 2, 16, 0, 9, -.06]],
+    [[.25, 3.25, 42, 0, 15, .16], [3, 2.75, -32, 17, -10, -.08]],
+    [[0, 3.75, -74, 22, -18, 0], [3, 3.25, 65, 34, 14, 0]],
+  ],
+  [ // Arch: Midasus dips to cue the runners; their lift answers in reverse.
+    [[2, 1.5, -8, 0, -10, .14], [3.25, 2.25, 22, 0, 13, -.12]],
+    [[1.25, 1.75, -32, 0, -16, .23], [2.5, 2.5, 38, 32, 12, -.12]],
+    [[0, 2.5, -42, -36, 16, 0], [2.25, 3.5, 60, 54, -18, 0]],
+  ],
+];
+
 export class EnsembleDirector {
   constructor(seed = 1, { stageW = 1280, stageH = 720 } = {}) {
     const rand = mulberry32((seed ^ 0x3a7e) >>> 0 || 1);
@@ -107,6 +130,9 @@ export class EnsembleDirector {
     });
     this._tumbleX = [0, 0, 0];
     this._tumbleY = [0, 0, 0];
+    this._scoreOffset = (seed >>> 0) % SCORES.length;
+    this._scoreDirection = (seed & 1) ? 1 : -1;
+    this.parts = Array.from({ length: 3 }, () => ({ travel: 0, lift: 0, bank: 0, squash: 0 }));
     this._buildUp = 0; // HypeDirector.buildUp, read by swell(i)
   }
 
@@ -294,6 +320,36 @@ export class EnsembleDirector {
     // Midasus: sky-high but never off the top edge -- a wide formation
     // spread could otherwise push her y negative (above the stage entirely).
     this.anchors[2].y = clamp(this.h * 0.28 - this.spread * 0.12 + this.anchors[2].y * 2, this.h * 0.05, this.h * 0.7);
+  }
+
+  /** The score takes up the opening two bars of each musical phrase. Look
+   * up actual bar boundaries so a tempo change carries the dancers with it. */
+  phraseMoves(heardMs, phrases, beatMs, strength = 1) {
+    const { barIdx, phraseIdx, barInPhrase, phraseLenBars } = phrases.infoAt(heardMs);
+    let beat;
+    if (barIdx >= 0) {
+      const start = phrases.barMs[barIdx];
+      const barMs = phrases.barMs[barIdx + 1] - start || 4 * beatMs;
+      beat = 4 * (barInPhrase + (heardMs - start) / Math.max(1, barMs));
+    } else {
+      const fraction = heardMs / phrases.fallbackPhraseMs - phraseIdx;
+      beat = fraction * phraseLenBars * 4;
+    }
+    const index = (this._scoreOffset + this._scoreDirection * (phraseIdx % SCORES.length) + SCORES.length) % SCORES.length;
+    const gain = clamp01(strength) * Math.min(...this.weights);
+    for (let role = 0; role < this.parts.length; role++) {
+      const part = this.parts[role];
+      part.travel = part.lift = part.bank = part.squash = 0;
+      for (const [start, span, travel, lift, bank, squash] of SCORES[index][role]) {
+        const u = (beat - start) / span;
+        if (u <= 0 || u >= 1) continue;
+        const amount = gain * Math.sin(Math.PI * u) ** 2;
+        part.travel += amount * travel;
+        part.lift += amount * lift;
+        part.bank += amount * bank;
+        part.squash += amount * squash;
+      }
+    }
   }
 
   phase(i) { return this.theta[i]; }

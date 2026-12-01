@@ -8,6 +8,7 @@ import { ObjectPool } from '../utils/ObjectPool.js';
 import { clamp, lerp, mulberry32, softRepel1D } from '../utils/math.js';
 import { MIDASUS_MESH, MIDASUS_HEX_R } from '../render/meshes.js';
 import { computeRestLengths, drawMeshPart, displaceMeshRadial, meltMesh, drawGlowHalo } from '../render/MeshDrawer.js';
+import { midasusSurfaceHue } from '../render/ColorLaw.js';
 import { ModalRing } from '../render/oscillators.js';
 import { OrbitalDebris } from './OrbitalDebris.js';
 import { SkyVoyage, VoyagePhase } from './SkyVoyage.js';
@@ -265,6 +266,10 @@ export class Midasus {
     const nxt = this.q[this.i];
     const silence = nowMs - this.lastNoteMs >= SILENCE_MS || !nxt;
     const target = silence ? this._orbitAnchor(nowMs, calmLevel) : this._target(nxt);
+    if (ensemble?.part && !this.voyage.active) {
+      target.x = clamp(target.x + ensemble.part.travel, this.stageW * 0.06, this.stageW * 0.94);
+      target.y = clamp(target.y - ensemble.part.lift, this.yCeiling, this.yFloor);
+    }
     const restTarget = silence ? 1 : 0;
     this.rest += clamp((restTarget - this.rest) * (dtSec / BLEND_SEC), -1, 1);
     this.rest = clamp(this.rest, 0, 1);
@@ -456,7 +461,8 @@ export class Midasus {
     // same value, growing it widens BOTH axes together (her disc, unlike
     // Midio's single-axis pinch, spans x and y equally).
     const presScale = this.voyage.presentationScale * swell * this._discScale;
-    const sat = Math.round(58 - 28 * this.rest); // spectral: pale, never candy
+    const sat = Math.round(38 - 18 * this.rest);
+    const surfaceHue = midasusSurfaceHue(this.hue);
     this.debris.draw(ctx, this.hue, this.rest, particleMul); // behind her core and trail
     // Calm sections fade the ribbon rather than shortening it -- the longer
     // reach comes from _emitStreak's extended particle life, this is the
@@ -497,14 +503,15 @@ export class Midasus {
     const bank = clamp(this.v.x * BANK_GAIN, -BANK_MAX, BANK_MAX)
       + (this._ens ? 0.08 * Math.sin(this._ens.phase) : 0);
 
-    const rot = bank + this.rollExtra + this._discRoll; // pirouette + disc spin ride on top of the banking
+    const phraseBank = this.voyage.active ? 0 : (this._ens?.part?.bank ?? 0) * Math.PI / 180;
+    const rot = bank + phraseBank + this.rollExtra + this._discRoll; // pirouette + disc spin ride on top of the banking
 
     // Keep the halo modest — a huge soft disc under the hexagram read as a
     // broken white blob next to Broshi's clean wireframe. presScale swells
     // her before a voyage launch and recedes her through the climb (1
     // outside a voyage, so ordinary performance is untouched).
     const coreGlowR = MIDASUS_HEX_R * 1.55 * this.pulse * DRAW_SCALE * presScale;
-    drawGlowHalo(ctx, this.p.x, this.p.y, coreGlowR, coreGlowR, this.hue, 0.32, { sat, light: 74 });
+    drawGlowHalo(ctx, this.p.x, this.p.y, coreGlowR, coreGlowR, surfaceHue, 0.32, { sat, light: 74 });
 
     // Ink contour (outline) under the crisp pass: her diamond stays
     // knife-edged against the blurred halo drawn just above.
@@ -514,13 +521,13 @@ export class Midasus {
       // Rare shared transition tumble (see EnsembleDirector.maybeTumble).
       rotX: this._ens ? (this._ens.tumbleRotX || 0) : 0,
       rotY: this._ens ? (this._ens.tumbleRotY || 0) : 0,
-    }, this.hue, {
+    }, surfaceHue, {
       satBase: sat, lightBase: 70, outline: true,
       widthBase: 2.1, widthGlow: 2.4,
       lights, // Movement VII: celestial + ground pulses (never her own glow -- see Renderer.draw)
     });
 
     // The baby stars ride on top of her pass — small enough never to mask her.
-    this.babies.draw(ctx, this.hue, this.rest);
+    this.babies.draw(ctx, surfaceHue, this.rest);
   }
 }

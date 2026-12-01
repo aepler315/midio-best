@@ -495,7 +495,7 @@ async function bootAudio() {
   fontRecommender = new FontRecommender(fontLibrary, { onUpdate: () => renderFontModal() });
   fontLibrary.onAdded = (font) => fontRecommender.auditionFont(font);
   // Best-effort background load — never blocks song start (§ soundfonts/README.md).
-  fontLibrary.autoLoadFromServer('./soundfonts/');
+  fontLibrary.autoLoadFromServer('./soundfonts/', './soundfonts/manifest.json');
   loadShow = new LoadingShow({
     canvasEl: auditionCanvasEl, textEl: auditionTextEl, barFillEl: auditionBarFillEl,
     audioEngine,

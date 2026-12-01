@@ -26,7 +26,12 @@ function hueOf(hex) {
   return rgbToHsl(r, g, b).h;
 }
 
-export const MIDIO_IDENTITY_HUE = 178; // cool aquamarine
+export const MIDIO_IDENTITY_HUE = 207; // glacier blue
+
+// Pitch changes the temperature of the reflected light. The two materials
+// keep distinct silhouettes even when the performers land on the same note.
+export const broshiSurfaceHue = pitchHue => 24 + 12 * Math.sin(pitchHue * Math.PI / 180);
+export const midasusSurfaceHue = pitchHue => 44 + 9 * Math.sin(pitchHue * Math.PI / 180);
 
 export const HAZARD_HEX = '#ff4d4d'; // clear warm red -- reads as danger against every biome palette, none of which lean this red
 export const HAZARD_HUE = hueOf(HAZARD_HEX);

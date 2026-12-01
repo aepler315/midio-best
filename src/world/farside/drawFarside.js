@@ -8,6 +8,7 @@ import { ensureContrast, styleDials } from '../../render/VisualStyle.js';
 import { groundGlowLights } from '../../render/LightField.js';
 import { celestialYFracFor, celestialXFracFor, horizonFade } from '../DayNight.js';
 import { hexToRgb, hexLerp } from '../../utils/color.js';
+import { drawRingSystem } from '../../render/StellarSystem.js';
 
 const LAYER_RATIOS = { L2: 0.04, L3: 0.10, L4: 0.22, L5: 0.50 };
 const Y_OFF = { L2: 6, L3: 18, L4: 40, L5: 68 };
@@ -31,7 +32,8 @@ function drawPrimary(mgr, ctx, canvas, cyFrac, cxFrac, alpha, color, haloColor, 
   if (alpha <= 0.02) return;
   const app = mgr._celestialApproachAt(canvas, canvas.width * cxFrac, canvas.height * cyFrac);
   const cx = app.x, cy = app.y;
-  const R = Math.max(60, baseRadius * 2.6) * app.scale;
+  const R = Math.min(canvas.height * 0.21, Math.max(30, baseRadius * 0.65) * app.scale);
+  if (drawRingSystem(ctx, cx, cy, R, mgr.tSec, alpha)) return;
 
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -96,7 +98,7 @@ export function drawFarsideWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
   // behind when Far Side got its own draw function.
   mgr.drawDeepSky(ctx, skyVoyage, canvas);
   const skyA = styleDials(mgr.visualStyle).skyWireAlpha ?? 1;
-  if (phenomenaFull && skyA > 0.02) {
+  if (skyA > 0.02) {
     const nightAlphaMul = (1 + 1.2 * 1) * Math.max(0.25, skyA);
     mgr.weaver.draw(ctx, canvas, mgr.reducedFlash, nightAlphaMul);
   }

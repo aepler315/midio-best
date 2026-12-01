@@ -191,6 +191,7 @@ export function layoutTextPath(text) {
 
   const path = [];
   let cx = -totalW / 2;
+  let strokeIndex = 0;
 
   for (const ch of upper) {
     if (ch === ' ') { cx += SPACE_W; continue; }
@@ -204,8 +205,10 @@ export function layoutTextPath(text) {
           x: (cx + pt[0]) * scale,
           y: (pt[1] - 0.5) * charH * scale,
           gap: i === 0 && path.length > 0,
+          stroke: strokeIndex,
         });
       }
+      strokeIndex++;
     }
     cx += def.w + CHAR_GAP;
   }

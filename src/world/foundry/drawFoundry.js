@@ -30,11 +30,12 @@ export function drawFoundryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
   // only because Foundry got its own draw function without them.
   mgr.drawDeepSky(ctx, skyVoyage, canvas);
   const skyA = styleDials(mgr.visualStyle).skyWireAlpha ?? 1;
-  if (phenomenaFull && skyA > 0.02) {
+  if (skyA > 0.02) {
     const nightAlphaMul = (1 + 1.2 * 0.85) * Math.max(0.25, skyA);
     mgr.weaver.draw(ctx, canvas, mgr.reducedFlash, nightAlphaMul);
   }
   if (phenomenaFull) mgr.meteors.draw(ctx, canvas, mgr.reducedFlash);
+  mgr._drawRingSystem(ctx, canvas);
 
   // Celestial body — often veiled behind smoke, small in the hot palettes.
   const moonAlt = Math.max(dn.moonAlt, 0.30);

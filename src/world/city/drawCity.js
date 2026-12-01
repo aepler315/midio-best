@@ -61,11 +61,12 @@ export function drawCityWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn, ph
   // was a gap from the city split, not a deliberate style choice.
   mgr.drawDeepSky(ctx, skyVoyage, canvas);
   const skyA = styleDials(mgr.visualStyle).skyWireAlpha ?? 1;
-  if (phenomenaFull && skyA > 0.02) {
+  if (skyA > 0.02) {
     const nightAlphaMul = (1 + 1.2 * night) * Math.max(0.25, skyA);
     mgr.weaver.draw(ctx, canvas, mgr.reducedFlash, nightAlphaMul);
   }
   if (phenomenaFull) mgr.meteors.draw(ctx, canvas, mgr.reducedFlash);
+  mgr._drawRingSystem(ctx, canvas);
 
   const moonAlt = Math.max(dn.moonAlt, 0.35);
   const celestialYFrac = celestialYFracFor(moonAlt);

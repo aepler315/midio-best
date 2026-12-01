@@ -6,7 +6,7 @@ import { MIDIO_MESH, MIDIO_BODY, MIDIO_EYE, MIDIO_EYE_CY, MIDIO_EYE_SOCKET_R, mi
 import { computeRestLengths, drawMeshPart, displaceMeshRadial, meltMesh, lerpMesh, applyTransform, drawGlowHalo } from './MeshDrawer.js';
 import { midioMotion } from './MidioMotion.js';
 import { easeHueDeg } from './stellar.js';
-import { MIDIO_IDENTITY_HUE, REWARD_HUE } from './ColorLaw.js';
+import { MIDIO_IDENTITY_HUE, REWARD_HUE, midasusSurfaceHue } from './ColorLaw.js';
 import { EpicycleShow } from './EpicycleShow.js';
 import { ComposerStrip } from './ComposerStrip.js';
 import { RainbowBrush } from './RainbowBrush.js';
@@ -302,7 +302,7 @@ export class Renderer {
     // What everyone ELSE sees: the above, plus her own glow if she's out
     // and visible (not off mid-voyage in deep space, drawn as a tiny dot).
     const midasusGlowLight = (rimLightEnabled && sim.midasus && sim.midasus.voyage.depth <= 0)
-      ? characterGlowLight(sim.midasus.p.x, sim.midasus.p.y, sim.midasus.hue, 0.25 + 0.35 * clamp01(sim.midasus.pulse - 1))
+      ? characterGlowLight(sim.midasus.p.x, sim.midasus.p.y, midasusSurfaceHue(sim.midasus.hue), 0.25 + 0.35 * clamp01(sim.midasus.pulse - 1))
       : null;
     const companionLights = midasusGlowLight ? [...worldLights, midasusGlowLight] : worldLights;
 

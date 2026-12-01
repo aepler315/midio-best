@@ -6,29 +6,29 @@
    shift hue with the song's key and section, as one family. DO NOT
    rename -- main.js writes to these exact custom-property names. */
 :root {
-  --spec-gold: #ffd76a;    /* combo, grade, hover accents */
-  --spec-cool: #7ad1ff;    /* BASS role, ghost-button hover */
-  --spec-warm: #ff7ab6;    /* primary file button, warm accents */
-  --spec-pad: #b9a3ff;     /* PAD role dot */
-  --spec-rhythm: #ff5a7a;  /* RHYTHM role dot, hide action */
+  --spec-gold: #e4cba8;    /* combo, grade, hover accents */
+  --spec-cool: #adc7d3;    /* BASS role, ghost-button hover */
+  --spec-warm: #cfad87;    /* primary file button, warm accents */
+  --spec-pad: #a9bfb7;     /* PAD role dot */
+  --spec-rhythm: #c89079;  /* RHYTHM role dot, hide action */
   --spec-hue: 45;
 
   /* Structural design tokens -- static, not song-driven. Every color,
      spacing, radius, and motion value in this file is built on these so
      the whole chrome reads as one deliberately-designed surface instead
      of each panel drifting to its own nearby purple. */
-  --bg-void: #050308;                    /* page/stage background */
-  --bg-surface: rgba(14, 11, 22, 0.86);  /* card background */
+  --bg-void: #080e14;                    /* page/stage background */
+  --bg-surface: rgba(14, 24, 32, 0.86);  /* card background */
   --bg-surface-2: rgba(255, 255, 255, 0.05); /* nested/raised surface: inputs, chips, rows */
   --bg-surface-3: rgba(0, 0, 0, 0.3);    /* recessed surface: settings wells */
-  --bg-scrim: rgba(5, 3, 8, 0.72);       /* modal/drag backdrop */
+  --bg-scrim: rgba(8, 14, 20, 0.72);       /* modal/drag backdrop */
 
   --border-subtle: rgba(255, 255, 255, 0.1);
   --border-strong: rgba(255, 255, 255, 0.22);
 
-  --text-primary: #f2f0f8;
-  --text-secondary: rgba(242, 240, 248, 0.65);
-  --text-tertiary: rgba(242, 240, 248, 0.45);
+  --text-primary: #f1ede3;
+  --text-secondary: rgba(235, 234, 224, 0.78);
+  --text-tertiary: rgba(220, 228, 227, 0.70);
 
   --space-1: 4px;  --space-2: 8px;  --space-3: 12px; --space-4: 16px;
   --space-5: 20px; --space-6: 24px; --space-7: 32px; --space-8: 40px;
@@ -71,7 +71,7 @@ html, body {
   height: 100%;
   object-fit: contain;
   display: block;
-  background: #0a0a14;
+  background: #0b141e;
   position: relative;
   z-index: 1;
   image-rendering: auto;
@@ -113,7 +113,7 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: var(--space-4);
-  background: radial-gradient(circle at 50% 40%, rgba(60, 30, 90, 0.5), rgba(5, 3, 8, 0.92));
+  background: radial-gradient(circle at 50% 40%, rgba(60, 30, 90, 0.5), rgba(8, 14, 20, 0.92));
   text-align: center;
   padding: var(--space-6);
 }
@@ -323,12 +323,12 @@ html, body {
   margin: 0 auto var(--space-4);
   padding: var(--space-5) var(--space-5) var(--space-4);
   border-radius: var(--radius-lg);
-  background: linear-gradient(165deg, rgba(24, 16, 38, 0.78), rgba(14, 11, 22, 0.82));
+  background: linear-gradient(165deg, rgba(28, 42, 51, 0.78), rgba(14, 24, 32, 0.82));
   border: 1px solid var(--border-subtle);
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--spec-gold) 6%, transparent) inset,
     var(--shadow-card),
-    0 0 80px rgba(120, 60, 180, 0.1);
+    0 0 80px rgba(99, 132, 145, 0.1);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
@@ -353,7 +353,7 @@ html, body {
 .mascotShard {
   position: absolute;
   inset: 0 10px 8px;
-  background: linear-gradient(165deg, #fff6cf 0%, var(--spec-gold) 42%, #e08a18 100%);
+  background: linear-gradient(165deg, #fcf0d8 0%, var(--spec-gold) 42%, #976c4e 100%);
   clip-path: polygon(50% 0%, 72% 20%, 80% 48%, 66% 78%, 62% 100%, 50% 88%, 38% 100%, 34% 76%, 20% 48%, 28% 20%);
 }
 .mascotCore {
@@ -364,7 +364,7 @@ html, body {
   height: 8px;
   margin: -4px 0 0 -4px;
   border-radius: 50%;
-  background: #1a1020;
+  background: #1e282e;
   box-shadow: 0 0 8px color-mix(in srgb, var(--spec-warm) 70%, transparent);
 }
 
@@ -513,8 +513,8 @@ html, body {
 /* Primary/action pill button (file picker, Soulseek search). One recipe
    reused wherever an accent-filled call-to-action is needed. */
 .filebtn {
-  background: linear-gradient(135deg, var(--spec-warm), #ff9a6a);
-  color: #1a0d16;
+  background: linear-gradient(135deg, var(--spec-warm), #dfc39e);
+  color: #242019;
   padding: var(--space-2) var(--space-5);
   border-radius: var(--radius-pill);
   font-weight: 650;
@@ -712,8 +712,8 @@ html, body {
   gap: 0;
   padding: var(--space-6);
   background:
-    radial-gradient(ellipse 80% 60% at 50% 30%, rgba(70, 40, 110, 0.4), transparent 60%),
-    radial-gradient(circle at 50% 100%, rgba(10, 30, 50, 0.5), rgba(5, 3, 8, 0.94));
+    radial-gradient(ellipse 80% 60% at 50% 30%, rgba(53, 78, 94, 0.4), transparent 60%),
+    radial-gradient(circle at 50% 100%, rgba(10, 30, 50, 0.5), rgba(8, 14, 20, 0.94));
 }
 .completeCard {
   width: min(520px, 94vw);
@@ -817,7 +817,7 @@ html, body {
    call-to-action doesn't read as an unstyled leftover. */
 #replaySameSeedBtn {
   background: linear-gradient(135deg, var(--spec-warm), var(--spec-gold));
-  color: #1a0d16;
+  color: #242019;
   border: none;
   padding: var(--space-2) var(--space-5);
   border-radius: var(--radius-pill);
@@ -867,7 +867,8 @@ html, body {
   border-color: color-mix(in srgb, var(--spec-gold) 55%, transparent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--spec-gold) 15%, transparent);
 }
-#stageRes {
+.resRow select {
+  color-scheme: dark;
   background: var(--bg-surface-2);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
@@ -944,7 +945,7 @@ html, body {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.4;
-  color: #d8f7c8;
+  color: #c4d8d0;
   pointer-events: none;
   white-space: pre;
 }
@@ -956,7 +957,7 @@ html, body {
      the canvas and was invisible however much it rendered. Sits with the
      other HUD chrome now. */
   z-index: 8;
-  color: #d8f7c8;
+  color: #c4d8d0;
   width: 380px;
   height: 100%;
   background: rgba(5, 5, 10, 0.9);
@@ -1237,7 +1238,7 @@ html, body {
   max-height: 80vh;
   display: flex;
   flex-direction: column;
-  background: rgba(10, 8, 16, 0.97);
+  background: rgba(15, 23, 29, 0.97);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -1468,7 +1469,7 @@ html, body {
 }
 .recalConfFill {
   height: 100%; width: 0%;
-  background: linear-gradient(90deg, var(--spec-cool), #8ef0c8);
+  background: linear-gradient(90deg, var(--spec-cool), #c5d4c2);
   transition: width 160ms ease-out;
 }
 
@@ -1594,7 +1595,7 @@ html, body {
   font-size: 0.88rem;
   letter-spacing: 0.03em;
   cursor: pointer;
-  color: #1a1020;
+  color: #1e282e;
   background: linear-gradient(135deg, var(--spec-warm), var(--spec-gold) 120%);
   box-shadow: 0 4px 16px color-mix(in srgb, var(--spec-warm) 28%, transparent);
   transition: transform var(--dur-fast), filter var(--dur-fast), opacity var(--dur-fast);
@@ -1858,7 +1859,7 @@ html, body {
   width: min(720px, 100%);
   padding: var(--space-6) var(--space-6) var(--space-5);
   border-radius: var(--radius-lg);
-  background: linear-gradient(165deg, rgba(24, 16, 38, 0.88), rgba(14, 11, 22, 0.92));
+  background: linear-gradient(165deg, rgba(28, 42, 51, 0.88), rgba(14, 24, 32, 0.92));
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-card);
   backdrop-filter: blur(16px);

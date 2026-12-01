@@ -31,11 +31,12 @@ export function drawUnderstoryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, 
   // behind when Understory got its own draw function.
   mgr.drawDeepSky(ctx, skyVoyage, canvas);
   const skyA = styleDials(mgr.visualStyle).skyWireAlpha ?? 1;
-  if (phenomenaFull && skyA > 0.02) {
+  if (skyA > 0.02) {
     const nightAlphaMul = (1 + 1.2 * 0.7) * Math.max(0.25, skyA);
     mgr.weaver.draw(ctx, canvas, mgr.reducedFlash, nightAlphaMul);
   }
   if (phenomenaFull) mgr.meteors.draw(ctx, canvas, mgr.reducedFlash);
+  mgr._drawRingSystem(ctx, canvas);
 
   // The sun filters through the canopy — never directly visible, but its
   // presence is felt through god rays and dappled light patches.

@@ -33,6 +33,7 @@ const MIME = {
   '.ogg': 'audio/ogg',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.sf2': 'application/octet-stream',
   '.zip': 'application/zip',
 };
@@ -88,7 +89,7 @@ const server = http.createServer(async (req, res) => {
   if (await handleApi(req, res, reqPath)) return;
 
   // Soundfont auto-discovery
-  if (reqPath === '/soundfonts/' || reqPath === '/soundfonts') {
+  if (['/soundfonts/', '/soundfonts', '/soundfonts/manifest.json'].includes(reqPath)) {
     fs.readdir(SOUNDFONTS_DIR, (err, entries) => {
       const files = err ? [] : entries.filter((f) => /\.(sf2|zip)$/i.test(f)).sort();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });

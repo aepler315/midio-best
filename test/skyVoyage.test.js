@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SkyVoyage, VoyagePhase } from '../src/sim/SkyVoyage.js';
+import { SkyVoyage, VoyagePhase, FIGURE_SEC } from '../src/sim/SkyVoyage.js';
 
 const STEP_MS = 1000 / 120;
 
@@ -118,7 +118,7 @@ test('an unguided (non-chorus) voyage still uses the full width it used to -- th
 // guessing durations and accumulating arithmetic error across calls.
 const T_WINDUP_END = 0.9;
 const T_ASCENT_END = T_WINDUP_END + 1.6;
-const T_DEEP_SPACE_END = T_ASCENT_END + 3 * 3.2;
+const T_DEEP_SPACE_END = T_ASCENT_END + 3 * FIGURE_SEC;
 const T_REENTRY_END = T_DEEP_SPACE_END + 0.62;
 
 test('phases progress WINDUP -> ASCENT -> DEEP_SPACE -> REENTRY -> IDLE in order', () => {
@@ -166,21 +166,22 @@ test('depth is 0 during windup, ramps to 1 across ascent, holds at 1 in deep spa
   assert.ok(midReentryDepth > 0 && midReentryDepth <= 1, `reentry depth should still be high early on, got ${midReentryDepth}`);
 });
 
-test('figure switches happen roughly every 3.2s and cycle through exactly 3 figures', () => {
+test('each of the three figures takes a full six-second pen pass', () => {
+  assert.ok(FIGURE_SEC >= 6);
   const v = new SkyVoyage(4);
   let t = 0;
   v.trigger(t, { x: 200, y: 400 }, 1280, 720);
   t = advance(v, t, 0.9 + 1.6 + 0.05); // clear windup + ascent
   assert.equal(v.phase, VoyagePhase.DEEP_SPACE);
   const idx0 = v._figureIdx;
-  t = advance(v, t, 3.3);
+  t = advance(v, t, FIGURE_SEC + 0.1);
   const idx1 = v._figureIdx;
-  assert.equal(idx1, idx0 + 1, 'should have advanced exactly one figure after ~3.2s');
-  t = advance(v, t, 3.3);
+  assert.equal(idx1, idx0 + 1, 'should have advanced exactly one figure after a complete pen pass');
+  t = advance(v, t, FIGURE_SEC + 0.1);
   const idx2 = v._figureIdx;
   assert.equal(idx2, idx0 + 2);
   // A third figure switch should end the voyage (exactly 3 figures/voyage).
-  t = advance(v, t, 3.3);
+  t = advance(v, t, FIGURE_SEC + 0.1);
   assert.equal(v.phase, VoyagePhase.REENTRY);
 });
 
@@ -241,11 +242,11 @@ test('a figure switch pens-up instead of drawing a straight morph chord', () => 
   v._figureOrder = ['lissajous', 'epicycle', 'superformula'];
   let t = 0;
   v.trigger(t, { x: 200, y: 400 }, 1280, 720);
-  t = advance(v, t, 0.9 + 1.6 + 3.2 + 0.05); // past first figure switch
+  t = advance(v, t, 0.9 + 1.6 + FIGURE_SEC + 0.05); // past first figure switch
   assert.ok(v._figureIdx >= 1);
   // No non-gap trail segment may be a long straight chord.
   let maxStep = 0;
-  let sawGap = false;
+  let sawGap = v.trail[0]?.gap;
   for (let i = 1; i < v.trail.length; i++) {
     const a = v.trail[i - 1], b = v.trail[i];
     if (b.gap) { sawGap = true; continue; }
@@ -256,27 +257,28 @@ test('a figure switch pens-up instead of drawing a straight morph chord', () => 
   assert.ok(maxStep < 28, `drawn trail step too large: ${maxStep.toFixed(1)}px`);
 });
 
-test('the trail accumulates points and is capped by both time and count', () => {
+test('the beginning of the pen stroke stays visible until the last sample', () => {
   const v = new SkyVoyage(6);
-  let t = 0;
-  v.trigger(t, { x: 200, y: 400 }, 1280, 720);
-  advance(v, t, 6); // well into deep space
-  assert.ok(v.trail.length > 0, 'trail should have points');
-  for (const pt of v.trail) {
-    assert.ok(v.trail[v.trail.length - 1].tMs - pt.tMs <= 3200 + 1, 'no point should be older than the 3.2s trail window');
-  }
+  v.trigger(0, { x: 200, y: 400 }, 1280, 720);
+  let t = advance(v, 0, T_ASCENT_END + 0.5);
+  const first = v.trail[0];
+  const count = v.trail.length;
+  t = advance(v, t, FIGURE_SEC - 0.75);
+  assert.equal(v.trail[0], first);
+  assert.ok(v.trail.length > count);
+  assert.ok(v.trail.length <= FIGURE_SEC * 120 + 1);
 });
 
 test('completed figures freeze into constellations, capped and eventually expiring', () => {
   const v = new SkyVoyage(7);
   let t = 0;
   v.trigger(t, { x: 200, y: 400 }, 1280, 720);
-  t = advance(v, t, 0.9 + 1.6 + 3.3); // clear one figure switch
+  t = advance(v, t, 0.9 + 1.6 + FIGURE_SEC + 0.1); // clear one figure switch
   assert.ok(v.constellations.length >= 1, 'a completed figure should freeze into a constellation');
   const first = v.constellations[0];
   assert.ok(first.points.length >= 3);
 
-  t = advance(v, t, 3.3 + 3.3); // clear the remaining figure switches (voyage ends around here)
+  t = advance(v, t, 2 * FIGURE_SEC + 0.2); // clear the remaining figure switches (voyage ends around here)
   assert.ok(v.constellations.length <= 4, 'constellations must be capped');
 
   // Let enough simulated time pass for every constellation to expire (6s life).
@@ -371,8 +373,8 @@ test('figure switches do not stamp a teleport chord into the trail', () => {
   v._figureOrder = ['lissajous', 'epicycle', 'superformula'];
   let t = 0;
   v.trigger(t, { x: 220, y: 480 }, 1280, 720);
-  // Ride into deep space + past first figure boundary (FIGURE_SEC = 3.2).
-  t = advance(v, t, 0.9 + 1.6 + 3.2 + 0.05);
+  // Ride into deep space + past first figure boundary.
+  t = advance(v, t, 0.9 + 1.6 + FIGURE_SEC + 0.05);
   assert.equal(v.phase, VoyagePhase.DEEP_SPACE);
   assert.ok(v._figureIdx >= 1, 'should have advanced past the first figure');
   // Frame-to-frame steps along the live trail must stay continuous (gaps are
@@ -397,7 +399,7 @@ test('kick does not carry across figure boundaries', () => {
   t = advance(v, t, 0.3);
   assert.ok(v._kickSmooth > 0, 'kicks active mid-figure');
   // Cross the figure boundary.
-  t = advance(v, t, 3.2);
+  t = advance(v, t, FIGURE_SEC);
   assert.equal(v._kickSmooth, 0, 'kick clears on figure switch');
   assert.equal(v._kickTarget, 0, 'kick target clears on figure switch');
 });
@@ -435,7 +437,7 @@ test('justLanded fires exactly on the frame she returns, then clears', () => {
   let t = 0;
   v.trigger(t, { x: 200, y: 400 }, 1280, 720);
   let landedFrames = 0;
-  for (let i = 0; i < 16 * 120; i++) {
+  for (let i = 0; i < (T_REENTRY_END + 2) * 120; i++) {
     t += STEP_MS;
     v.update(t, STEP_MS / 1000, 0.5, { x: 300, y: 250 });
     if (v.justLanded) landedFrames++;
@@ -452,7 +454,7 @@ test('landing resets the melody tuning for the next voyage', () => {
   t = advance(v, t, 0.9 + 1.6 + 0.1);
   v.onMelodyOnset({ pitch: 66, vel: 0.9 });
   assert.ok(v._liss, 'tuning is live mid-voyage');
-  t = advance(v, t, 14); // run the voyage out
+  t = advance(v, t, T_REENTRY_END); // run the voyage out
   assert.equal(v.phase, VoyagePhase.IDLE);
   assert.equal(v._liss, null, 'tuning cleared for next time');
   assert.equal(v._kickTarget, 0);
@@ -462,7 +464,7 @@ test('expired constellations crystallize into the atlas instead of vanishing', (
   const v = new SkyVoyage(50);
   let t = 0;
   v.trigger(t, { x: 200, y: 400 }, 1280, 720);
-  t = advance(v, t, 0.9 + 1.6 + 3.3); // one figure completes -> one bright constellation
+  t = advance(v, t, 0.9 + 1.6 + FIGURE_SEC + 0.1); // one figure completes -> one bright constellation
   assert.ok(v.constellations.length >= 1);
   assert.equal(v.atlas.length, 0, 'nothing crystallized yet');
 
@@ -481,27 +483,30 @@ test('the atlas persists after the voyage ends and across a second voyage', () =
   const v = new SkyVoyage(51);
   let t = 0;
   v.trigger(t, { x: 200, y: 400 }, 1280, 720);
-  t = advance(v, t, 20); // full voyage + everything expired into the atlas
+  t = advance(v, t, T_REENTRY_END + 7); // full voyage + everything expired into the atlas
   assert.equal(v.phase, VoyagePhase.IDLE);
   const atlasAfterFirst = v.atlas.length;
   assert.ok(atlasAfterFirst >= 1, 'the sky remembers the first voyage');
 
   v.trigger(t, { x: 200, y: 400 }, 1280, 720);
-  t = advance(v, t, 20);
+  t = advance(v, t, T_REENTRY_END + 7);
   assert.ok(v.atlas.length > atlasAfterFirst, 'the second voyage adds to the same map');
 });
 
-test('the atlas is capped at 8 entries, oldest dropped first', () => {
+test('four voyages keep all twelve figures, including their pen-up breaks', () => {
   const v = new SkyVoyage(52);
   let t = 0;
-  // Four voyages x up to 3 constellations each would exceed the cap.
+  let oldest;
   for (let k = 0; k < 4; k++) {
     v.trigger(t, { x: 200, y: 400 }, 1280, 720);
-    t = advance(v, t, 22);
+    t = advance(v, t, T_REENTRY_END + 7);
+    oldest ??= v.atlas[0];
     assert.equal(v.phase, VoyagePhase.IDLE, `voyage ${k} should have completed`);
   }
-  assert.ok(v.atlas.length <= 8, `atlas must stay capped, got ${v.atlas.length}`);
-  assert.ok(v.atlas.length >= 6, 'but should have accumulated plenty');
+  assert.equal(v.atlas.length, 12);
+  assert.equal(v.atlas[0], oldest);
+  assert.ok(oldest.points.length > oldest.stars.length);
+  assert.equal(oldest.points[0].gap, true);
 });
 
 test('_navTarget is null on an unwritten sky and finds the densest cluster otherwise', () => {
@@ -546,19 +551,19 @@ test('past voyages pull the next station toward the densest cluster (she revisit
   assert.ok(guided._station.y >= 720 * 0.08 - 1 && guided._station.y <= 720 * 0.32 + 1);
 });
 
-test('detonateAtlas converts every atlas star into a staggered nova and spends the map', () => {
+test('detonateAtlas lights every atlas star once and keeps the map', () => {
   const v = new SkyVoyage(62);
   v.atlas.push({ stars: [{ x: 100, y: 50, phase: 1 }, { x: 120, y: 60, phase: 2 }], hue: 30 });
   v.atlas.push({ stars: [{ x: 300, y: 90, phase: 3 }], hue: 200 });
   v.detonateAtlas(5000);
-  assert.equal(v.atlas.length, 0, 'the map is spent');
+  assert.equal(v.atlas.length, 2, 'the sky retains both drawings');
   assert.equal(v.novae.length, 3, 'one nova per star');
   for (const n of v.novae) {
     assert.ok(n.delayMs >= 0 && n.delayMs < 900, 'popcorn stagger within the window');
     assert.equal(n.bornMs, 5000);
     assert.ok(Number.isFinite(n.hue) && Number.isFinite(n.phase));
   }
-  // A second detonation with nothing left is a harmless no-op.
+  // The same stars do not detonate twice.
   v.detonateAtlas(6000);
   assert.equal(v.novae.length, 3);
 });
@@ -616,7 +621,7 @@ test('a Thomas figure never sits visibly still for a long stretch, even starting
 
   let stillFrames = 0, worstStillStreakSec = 0;
   const dtSec = STEP_MS / 1000;
-  for (let i = 0; i < 3 * 120; i++) { // one whole figure's worth (3.2s) plus margin
+  for (let i = 0; i < 3 * 120; i++) { // one whole figure's worth (6s) would be longer than needed here
     const before = { ...v.p };
     t += STEP_MS;
     v.update(t, dtSec, 0.5, { x: 300, y: 250 });
