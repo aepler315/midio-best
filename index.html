@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Super Maudio World</title>
+  <link rel="stylesheet" href="./src/ui/style.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="stage" width="1280" height="720"></canvas>
+
+    <!-- Every user-facing failure (bad file, decode error, no audio
+         support) surfaces here instead of a native alert() -- see
+         showErrorBanner() in main.js. Always mounted, hidden by default. -->
+    <div id="errorBanner" class="errorBanner hidden" role="alert">
+      <span id="errorBannerText" class="errorBannerText"></span>
+      <button id="errorBannerClose" type="button" class="errorBannerClose" aria-label="Dismiss">&times;</button>
+    </div>
+
+    <div id="loader" class="panel titleScreen">
+      <div class="titleBg" aria-hidden="true">
+        <div class="titleStars"></div>
+        <div class="titleGlow titleGlowA"></div>
+        <div class="titleGlow titleGlowB"></div>
+        <div class="titleGlow titleGlowC"></div>
+        <div class="titleHills"></div>
+      </div>
+
+      <div class="titleCard">
+        <div class="titleHero">
+          <div class="titleMascot" aria-hidden="true">
+            <span class="mascotShard"></span>
+            <span class="mascotCore"></span>
+          </div>
+          <div class="titleBrand">
+            <p class="titleEyebrow">music becomes a world</p>
+            <h1>
+              <span class="titleWord titleWordSuper">SUPER</span>
+              <span class="titleWord titleWordMidio">MAUDIO</span>
+              <span class="titleWord titleWordWorld">WORLD</span>
+            </h1>
+            <p class="titleTagline">Drop a song. Pick a world. Midio rides every jump, combo, and skyline live from the beat.</p>
+            <p class="titleSub">Midio plays himself — just sit back and watch, or tap <kbd>F</kbd>/<kbd>J</kbd> along with the beat if you want to.</p>
+          </div>
+        </div>
+
+        
+
+        
+        <div id="dropzone" tabindex="0" role="button" aria-label="Drop or choose a music file">
+          <div class="dropzoneInner">
+            <span class="dropIcon" aria-hidden="true">&#9834;</span>
+            <span class="dropPrimary">Drop a song to play</span>
+            <span class="dropSecondary">mp3 &middot; wav &middot; flac &middot; m4a &mdash; multi-stem drops welcome</span>
+            <label class="filebtn" onclick="event.stopPropagation()">
+              Browse files
+              <input id="fileInput" type="file" accept=".mp3,.wav,.flac,.ogg,.m4a,.aac,audio/*" multiple class="fileInputVisuallyHidden" />
+            </label>
+          </div>
+        </div>
+
+        <div class="titleMeta">
+          <p class="titleFlashNote">Contains flashing lights, camera shake, and sudden scene cuts. Press <kbd>R</kbd> to dampen all three; it turns on automatically if your system asks for reduced motion.</p>
+          <div class="prefRow">
+
+            <button id="lyricGroundingBtn" class="ghostbtn chipbtn" type="button" aria-pressed="true" title="Looks up time-stamped lyrics for your song and uses them to place verses and choruses on the real clock. Tries the tags as they are, then progressively cleaner versions of them. Remembered.">Timed lyric grounding: on</button>
+          </div>
+
+          
+
+          <div class="resRow" title="Stage render resolution (sim stays 16:9 logical; canvas upscales to this).">
+            <label for="stageRes">Stage</label>
+            <select id="stageRes" title="Internal stage resolution (sim is 1280×720; buffer upscales). Default 1080p. 8-bit renders at 320×180 with every optional effect off — the setting to pick when a low-end device can't hold frame rate. 8-bit intensive adds a dithered 256-colour palette on top: the fuller console look, at the cost of a per-frame pixel pass.">
+              <option value="8bit">8-bit</option>
+              <option value="8bit-intensive">8-bit intensive</option>
+              <option value="144">144p</option>
+              <option value="240">240p</option>
+              <option value="360">360p</option>
+              <option value="480">480p</option>
+              <option value="720">720p</option>
+              <option value="1080" selected>1080p</option>
+              <option value="1440">1440p</option>
+              <option value="2160">4K</option>
+            </select>
+            <select id="stageFps" title="Frame-rate cap. 60 = every frame drawn; 30 = every other frame skipped, halving GPU load.">
+              <option value="60" selected>60 fps</option>
+              <option value="30">30 fps</option>
+            </select>
+          </div>
+
+          
+
+          
+
+          <p id="progressText" class="hint progressHint hidden"></p>
+
+          
+        </div>
+      </div>
+    </div>
+
+    <div id="worldSelect" class="worldSelect hidden" role="dialog" aria-labelledby="worldSelectTitle" aria-modal="true">
+      <div class="worldSelectInner">
+        <p class="worldSelectEyebrow">this song has a match</p>
+        <h2 id="worldSelectTitle">Choose a world</h2>
+        <p class="worldSelectHint">The score is how well this song would play in that visual suite — enough to watch, not so much it clips.</p>
+        <div id="worldSelectGrid" class="worldSelectGrid"></div>
+        <button id="worldSelectBack" type="button" class="ghostbtn worldSelectBack">Different song</button>
+      </div>
+    </div>
+
+    <div id="hud" class="hidden">
+      <div id="hudLeft">
+        <button id="btLatencyBtn" class="ghostbtn chipbtn" type="button" aria-pressed="false"
+          title="Manual Bluetooth latency correction. Most Bluetooth speakers/headphones report no output latency to the browser, so beat-anchored visuals (jumps, flashes, camera hits) can land audibly early. Turning this on delays every one of them by 30ms to compensate. Leave off on wired audio.">
+          BT +30ms
+        </button>
+      </div>
+      <div id="hudRight">
+        <button id="pauseBtn" class="ghostbtn iconbtn" type="button" title="Pause">&#9208;</button>
+        <button id="stopBtn" class="ghostbtn iconbtn" type="button" title="Stop (back to title)">&#9209;</button>
+        <button id="fullscreenBtn" class="ghostbtn iconbtn" type="button" title="Fullscreen (F11)">&#9974;</button>
+        <button id="calibrateBtn" class="ghostbtn" type="button" title="Guided tap calibration -- tap along with the beat so taps register right on time. Same as the C key. The only way to reach this on a phone.">Sync</button>
+
+        
+        <div id="trackBadge" class="hidden">
+          <button id="trackBadgeBtn" type="button"></button>
+          <div id="trackList"></div>
+        </div>
+      </div>
+    </div>
+    <!-- Tap recalibration (RecalibrationOverlay.js). Purely visual and
+         pointer-events:none, so taps fall through to the canvas and reach
+         the existing BeatAnchor handler untouched. The music never stops. -->
+    <div id="recalPanel" class="recalPanel hidden" aria-hidden="true">
+      <div id="recalNumber" class="recalNumber">1</div>
+      <p id="recalInstruction" class="recalInstruction">
+        <strong>Tap the groove, not the clock.</strong>
+        Don&rsquo;t tick along with straight time &mdash; hit whatever you&rsquo;d
+        slap the table to: the kick, the snare, wherever your hand wants to go.
+      </p>
+      <div id="recalPips" class="recalPips" aria-hidden="true"></div>
+      <div class="recalConf"><div id="recalConfFill" class="recalConfFill"></div></div>
+      <p id="recalStatus" class="recalStatus"></p>
+    </div>
+
+    <!-- A non-blocking offer, not an interruption: SyncMonitor detects when
+         the chart's own beat grid reads as scattered against the player's
+         kicks (the "characters are moving randomly" failure) and raises
+         this at most twice per song. Music never stops; dismissing it just
+         goes away. -->
+    
+
+    <div id="auditionPanel" class="panel hidden">
+      <h1 id="auditionHeading">PULLING THE RECORDING APART</h1>
+      <canvas id="auditionCanvas" width="420" height="220"></canvas>
+      <p id="auditionText" class="sub">Separating into frequency bands…</p>
+      <div id="auditionBar"><div id="auditionBarFill"></div></div>
+      <div id="lyricsRow" class="hidden">
+        <p id="lyricsStatus" class="sub"></p>
+        <div id="lyricsFields" class="hidden">
+          <input id="lyricsArtistInput" type="text" placeholder="Artist" autocomplete="off" />
+          <input id="lyricsTitleInput" type="text" placeholder="Title" autocomplete="off" />
+          <button id="lyricsFindBtn" class="ghostbtn" type="button">Find lyrics</button>
+          <button id="lyricsSkipBtn" class="ghostbtn" type="button">Skip</button>
+          <button id="lyricsNoneBtn" class="ghostbtn" type="button" title="Skip lyrics now and for every future song">No lyrics</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="dragOverlay">
+      <div class="dragOverlayMsg">Drop to play</div>
+    </div>
+
+    <!-- CSS-only, no JS: a portrait phone letterboxes the 16:9 stage down
+         to a thin strip (see #stage's object-fit: contain). Shown only
+         under the narrow-portrait media query below; never blocks input. -->
+    <div id="landscapeHint" class="landscapeHint" aria-hidden="true">Rotate your device for the full view</div>
+
+    
+
+    <div id="completePanel" class="panel completePanel hidden">
+      <div class="completeCard">
+        <p class="completeEyebrow" id="completeSongName">Song</p>
+        <h1>Complete</h1>
+        <div id="completeSeedRow" class="completeSeedRow">
+          <span class="seedLabel">Seed</span>
+          <code id="completeSeed">————————</code>
+          <button id="copySeedBtn" type="button" class="ghostbtn chipbtn" title="Copy seed">Copy</button>
+        </div>
+        <div id="resultsGrid" class="resultsGrid"></div>
+        <div id="filmstrip" class="hidden"></div>
+        <div class="completeActions">
+          <button id="replaySameSeedBtn" type="button">Replay seed</button>
+          <button id="replayNewSeedBtn" type="button" class="ghostbtn">New seed</button>
+          <button id="playAgainBtn" type="button" class="ghostbtn">Title</button>
+        </div>
+        <div id="completeNewSeedRow" class="seedRow completeNewSeedRow hidden" title="Pick a seed for the replay.">
+          <label for="completeNewSeedInput">Seed</label>
+          <input id="completeNewSeedInput" type="text" spellcheck="false" autocomplete="off" placeholder="auto" maxlength="48" />
+          <button id="completeNewSeedStartBtn" type="button" class="ghostbtn chipbtn">Start</button>
+          <button id="completeNewSeedCancelBtn" type="button" class="ghostbtn chipbtn">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="filmstripModal" class="modalBackdrop hidden">
+      <div class="modalPanel filmstripModalPanel">
+        <div class="modalHeader">
+          <h2 id="filmstripModalTitle">Highlight</h2>
+          <button id="filmstripModalClose" class="ghostbtn iconbtn" type="button" aria-label="Close">&times;</button>
+        </div>
+        <img id="filmstripModalImg" alt="" />
+        <div class="modalFooter">
+          <a id="filmstripModalDownload" class="ghostbtn" download>Download</a>
+        </div>
+      </div>
+    </div>
+
+    <div id="debugOverlay" class="hidden"></div>
+    <div id="fpsHud" class="hidden"></div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

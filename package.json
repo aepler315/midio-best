@@ -1,0 +1,22 @@
+{
+  "name": "super-maudio-world",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Rhythm side-scroller with free song search + optional Soulseek (bundled slskd, no API keys in the UI).",
+  "scripts": {
+    "start": "node tools/serve.js",
+    "dev": "node tools/serve.js 8080",
+    "test": "node --test",
+    "slskd": "docker compose up -d slskd",
+    "slskd:down": "docker compose down",
+    "slskd:logs": "docker compose logs -f slskd",
+    "start:full": "docker compose up -d slskd && node tools/serve.js"
+  },
+  "dependencies": {
+    "slsk-client": "^1.1.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.48.0"
+  }
+}
