@@ -1,7 +1,7 @@
 import { drawRidgeRefraction } from '../render/RidgeRefraction.js';
 import {
-  preloadTetonRange, getTetonMassif, tetonLayout, drawAlpineDivide, drawTetonMassif,
-  drawLodgepoleSpur, clipAlpineLake, drawLakeReflection,
+  preloadTetonRange, getTetonMassif, tetonLayout, drawTetonMidrange, drawTetonMassif,
+  drawLodgepoleSpur, clipAlpineLake, drawLakeReflection, drawTetonGround,
 } from '../render/TetonRange.js';
 // Orchestrates the 8-layer parallax contract (spec §4.1.1), biome
 // scheduling via novelty-curve segmentation (§4.1.3), and gamma-correct
@@ -384,7 +384,8 @@ const OCEAN_WATER_BLUE = '#3ec8f5'; // vivid teal-cyan sea (ocean vibe first)
 const NIGHT_SKY_COLOR = '#060814'; // near-black space, slightly cool
 const SPACE_NEBULA_A = '#1a2850'; // deep indigo wash
 const SPACE_NEBULA_B = '#2a1860'; // violet space dust
-const MOON_COLOR = '#dfe6f2';
+const MOON_COLOR = '#c5cedc';
+const MOON_SHADOW_COLOR = '#171d2a';
 /** How hard the moon's phase is pushed through exact quarter. Above 1 makes
  *  the curve steep at the midpoint and flat at the ends, so the disc spends
  *  its time as a crescent or a gibbous -- shapes with a visible curve to the
@@ -1894,7 +1895,7 @@ export class BiomeManager {
     if (this._glitchTimer <= 0) { this._glitchActiveMs = 60; this._glitchTimer = 2.5 + this._starSeed() * 3.5; }
   }
 
-  draw(ctx, canvas, worldX, originX = 0, skyVoyage = null, particleMul = 1, perf = null, groundView = null) {
+  draw(ctx, canvas, worldX, originX = 0, skyVoyage = null, particleMul = 1, perf = null, groundView = null, skyView = null) {
     // Deeper PerfGovernor rungs (mobile performance round): the optional
     // phenomena layer and the depth-haze layer count both read this for
     // the rest of the frame, so it's stashed on `this` rather than threaded
@@ -1939,8 +1940,11 @@ export class BiomeManager {
     // Movement VII: the celestial body doubles as a light -- every
     // consumer downstream this frame (layers, characters, obstacles)
     // reads the same `this.light` rather than re-deriving its position.
+    const lightStage = this.world?.kind === 'abyssal' || this.world?.kind === 'nave'
+      ? canvas
+      : skyView?.stage ?? canvas;
     this.light = computeLight({
-      canvasWidth: canvas.width, canvasHeight: canvas.height,
+      canvasWidth: lightStage.width, canvasHeight: lightStage.height,
       celestialYFrac, celestialXFrac, haloColorHex: this.currentHaloColor(),
       budget: this._lightBudget, unravel: this.unravel,
       dayArcAlpha: dn.dawnAlpha + dn.duskAlpha,
@@ -1971,11 +1975,11 @@ export class BiomeManager {
     // surface overhead", and drawNaveWorld's sky is an interior vault
     // ceiling, not open air.
     if (_kind === 'city') {
-      drawCityWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage);
+      drawCityWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage, skyView);
       return;
     }
     if (_kind === 'airless') {
-      drawFarsideWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage);
+      drawFarsideWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage, skyView);
       return;
     }
     if (_kind === 'abyssal') {
@@ -1983,15 +1987,15 @@ export class BiomeManager {
       return;
     }
     if (_kind === 'strip') {
-      drawRedlineWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage);
+      drawRedlineWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage, skyView);
       return;
     }
     if (_kind === 'foundry') {
-      drawFoundryWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage);
+      drawFoundryWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage, skyView);
       return;
     }
     if (_kind === 'overgrowth') {
-      drawUnderstoryWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage);
+      drawUnderstoryWorld(this, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage, skyView);
       return;
     }
     if (_kind === 'nave') {
@@ -1999,11 +2003,16 @@ export class BiomeManager {
       return;
     }
 
-    this._drawSky(ctx, canvas, A, B, t, dn.night);
+    const skyCanvas = skyView?.stage ?? canvas;
+    if (skyView) {
+      ctx.save();
+      skyView.apply();
+    }
+    this._drawSky(ctx, skyCanvas, A, B, t, dn.night);
 
     // Planets + astral artifacts, behind everything else in the heavens --
     // purely atmospheric, first to go on the deepest perf rung.
-    if (phenomenaFull) this.skyEnsemble.draw(ctx, canvas, this.tSec * 1000, {
+    if (phenomenaFull) this.skyEnsemble.draw(ctx, skyCanvas, this.tSec * 1000, {
       fromName: A.name, toName: B.name, t,
       colors: {
         skyMid: this._rotated(this.lerpCache.get(A.sky[1], B.sky[1], t)),
@@ -2020,7 +2029,7 @@ export class BiomeManager {
         ctx.save();
         ctx.globalAlpha = wash.alpha;
         ctx.fillStyle = wash.color;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, skyCanvas.width, skyCanvas.height);
         ctx.restore();
       }
     }
@@ -2040,7 +2049,7 @@ export class BiomeManager {
     // ordinary source-over) now properly occludes whatever of these fell
     // behind its disc, same as it always did for the plain star layer in
     // _drawSky/_drawStarfield (also drawn before the celestial bodies).
-    this.lightning.draw(ctx, canvas, this.tSec * 1000, this.reducedFlash); // behind the ranges: bolts land beyond the hills
+    this.lightning.draw(ctx, skyCanvas, this.tSec * 1000, this.reducedFlash); // behind the ranges: bolts land beyond the hills
     // Space ridge: orbital jewelry — faint in Soft, present in Neon. Drawn
     // here, before the celestial bodies, so the moon's opaque disc properly
     // occludes it (see the moon backing disc below).
@@ -2050,30 +2059,30 @@ export class BiomeManager {
       if (ridgeA > 0.02) {
         ctx.save();
         ctx.globalAlpha = ridgeA * (phenomenaFull ? 1 : 0.4);
-        this.spaceRidge.draw(ctx, canvas, spaceCol, this.tSec, this.reducedFlash);
+        this.spaceRidge.draw(ctx, skyCanvas, spaceCol, this.tSec, this.reducedFlash);
         ctx.restore();
       }
     }
-    this.drawDeepSky(ctx, skyVoyage, canvas); // Midasus's sky voyage, when she's away -- behind the mountains below
+    this.drawDeepSky(ctx, skyVoyage, skyCanvas); // Midasus's sky voyage, when she's away -- behind the mountains below
     // Ambient connect-the-dots + reward volleys read as starlight, so the
     // night sky brightens them the same way it brightens the atlas stars.
     const nightAlphaMul = (1 + 1.2 * dn.night) * Math.max(0.25, skyA);
-    if (skyA > 0.02) this.weaver.draw(ctx, canvas, this.reducedFlash, nightAlphaMul);
-    if (phenomenaFull) this.meteors.draw(ctx, canvas, this.reducedFlash); // reward volleys, same deep-sky depth, occluded by the ranges drawn below
-    this._drawRingSystem(ctx, canvas);
+    if (skyA > 0.02) this.weaver.draw(ctx, skyCanvas, this.reducedFlash, nightAlphaMul);
+    if (phenomenaFull) this.meteors.draw(ctx, skyCanvas, this.reducedFlash); // reward volleys, same deep-sky depth, occluded by the ranges drawn below
+    this._drawRingSystem(ctx, skyCanvas);
 
     // The sun (this biome's celestial, crossfaded A->B as usual) while
     // it's up; a plain pale moon takes over once it sets. Both fade in/out
     // over their last stretch of altitude rather than popping at the
     // horizon, and both rise from and set into the sea horizon.
-    if (sunUp) this._drawCelestial(ctx, canvas, A, B, t, celestialYFrac, horizonFade(dn.sunAlt), celestialXFrac);
+    if (sunUp) this._drawCelestial(ctx, skyCanvas, A, B, t, celestialYFrac, horizonFade(dn.sunAlt), celestialXFrac);
     if (dn.moonAlt > 0.001) {
       // Where the sun really is -- below the horizon all night, which is the
       // whole point: it's what makes the moon read as lit from underneath.
       const sun = sunScreenFrac(cyclePhase01(this.tSec * 1000, this._dayNightCycleMs));
       this._drawMoon(
-        ctx, canvas, celestialYFracFor(dn.moonAlt), horizonFade(dn.moonAlt),
-        0.22 * this.spaceRidge.tidalOffsetPx(canvas.height),
+        ctx, skyCanvas, celestialYFracFor(dn.moonAlt), horizonFade(dn.moonAlt),
+        0.22 * this.spaceRidge.tidalOffsetPx(skyCanvas.height),
         celestialXFracFor(dn.moonAz01),
         sun.xFrac, sun.yFrac, this._moonPhase01(),
       );
@@ -2086,31 +2095,28 @@ export class BiomeManager {
     if (phenomenaFull && skyA > 0.02) {
       const prevM = this.mandala.intensity;
       this.mandala.intensity = prevM * skyA;
-      this.mandala.draw(ctx, canvas.width * celestialXFrac, canvas.height * celestialYFrac, canvas.height * 0.30 * this.mandalaScaleMul, mandalaColor);
+      this.mandala.draw(ctx, skyCanvas.width * celestialXFrac, skyCanvas.height * celestialYFrac, skyCanvas.height * 0.30 * this.mandalaScaleMul, mandalaColor);
       this.mandala.intensity = prevM;
     }
     // Phenomena layer, deep sky: cymatic dust settling into Chladni
     // figures, and the chaos ribbon opposite the celestial for balance.
-    if (phenomenaFull) this.cymatics.draw(ctx, canvas, mandalaColor);
+    if (phenomenaFull) this.cymatics.draw(ctx, skyCanvas, mandalaColor);
     if (phenomenaFull) {
       const ribbonA = Math.max(0.18, skyA);
       const prevR = this.ribbon.intensity;
       this.ribbon.intensity = prevR * ribbonA;
-      this.ribbon.draw(ctx, canvas.width * 0.22, canvas.height * 0.30, canvas.height * 0.075 * (this._ribbonScaleMul || 1), mandalaColor);
+      this.ribbon.draw(ctx, skyCanvas.width * 0.22, skyCanvas.height * 0.30, skyCanvas.height * 0.075 * (this._ribbonScaleMul || 1), mandalaColor);
       this.ribbon.intensity = prevR;
     }
+    // Light shafts end behind rock, including when the camera pulls back.
+    this.lightRig.draw(ctx, skyCanvas, skyCanvas.width * celestialXFrac, skyCanvas.height * celestialYFrac, mandalaColor, particleMul, this.reducedFlash);
+    if (skyView) ctx.restore();
+
     const motion = this.reducedFlash ? 0.25 : 1;
     const landscapeX = this._landscapeX;
     const layout = tetonLayout(canvas, this._zoomedGroundY(canvas), landscapeX, this._danceSustain * motion);
     const tint = ensureContrast(this._rotated(this.lerpCache.get(A.silhouette, B.silhouette, t)), skyHorizonNight, 0.14);
-    const scrollFar = landscapeX * CodaDirector.delaminateRatio(LAYER_RATIOS.L2, this.unravel);
     const farKick = ridgeKickEnv(this.tSec * 1000 - this._danceKickMs - DANCE_LAYERS.L2.delaySec * 1000) * this._danceKickAmp;
-    // Light shafts end behind rock, including when the camera pulls back.
-    this.lightRig.draw(ctx, canvas, canvas.width * celestialXFrac, canvas.height * celestialYFrac, mandalaColor, particleMul, this.reducedFlash);
-    drawAlpineDivide(ctx, canvas, {
-      recipe: this._farShoreRecipe, scroll: scrollFar, time: this.tSec,
-      groove: this._danceGroove * motion, kick: farKick * motion, night: dn.night,
-    });
     if (phenomenaFull) this.farVignettes.draw(ctx, canvas, worldX, {
       tSec: this.tSec, kick: farKick,
       silhouette: this.lerpCache.get(tint, skyHorizonNight, AERIAL_PULL.L2),
@@ -2121,6 +2127,7 @@ export class BiomeManager {
     drawRidgeRefraction(ctx, getTetonMassif(this.songSeed), layout, this._eqSmoothed,
       mandalaColor, this.tSec, this._mirageRecipe, this.budget, this.reducedFlash);
     drawTetonMassif(ctx, layout, this.songSeed, dn.night);
+    drawTetonMidrange(ctx, layout, dn.night);
 
     // Keep the water and its wildlife in the valley at the mountain foot.
     // Compressing only this pass keeps its own horizon and row perspective
@@ -2185,19 +2192,10 @@ export class BiomeManager {
     if (phenomenaFull) this.murmuration.draw(ctx, this.tSec * 1000, mandalaColor, particleMul);
     drawLodgepoleSpur(ctx, canvas.width, layout, dn.night);
 
-    // Ground view: switch to the fixed, never-zoomed transform for the
-    // ground and everything painted from here on (see Renderer.draw's
-    // groundView comment for the full reasoning). Everything above this
-    // point -- sky, massif, L2-L5 -- stays on the zoomed transform that was
-    // already active when draw() was called, which is exactly what makes a
-    // camera pull-back read as "more sky and mountain becomes visible
-    // above a ground that never moves" instead of "everything, ground
-    // included, shrinks in place." No-ops (keeps the caller's transform)
-    // when no groundView was handed in -- tests and any caller that hasn't
-    // opted in still get the old, single-transform behavior.
+    // Keep the ground and cast at their normal scale as the mountains pull back.
     const groundCanvas = groundView ? groundView.stage : canvas;
     if (groundView) groundView.apply();
-    this._drawGround(ctx, groundCanvas, worldX, originX, A, B, t, tint);
+    this._drawGround(ctx, groundCanvas, worldX, originX, A, B, t, tint, dn.night);
     // Light contact seam only — keep ranges readable (heavy mist/AO massacred them).
     this._drawTerrainFooting(ctx, groundCanvas, worldX, originX, A, B, t);
     this._drawFlood(ctx, groundCanvas);
@@ -2433,24 +2431,9 @@ export class BiomeManager {
   drawDeepSky(ctx, voyage, canvas) {
     if (!voyage) return;
     const nowMs = this.tSec * 1000;
-    // Every position SkyVoyage stores (station, trail, constellations, the
-    // permanent atlas, novae, sparkles, micro-slashes) is baked as an
-    // ABSOLUTE pixel against Midasus's own stageW/stageH -- the nominal
-    // canvasWidth/Height Simulation was constructed with (see Midasus.js),
-    // which is NOT the same frame this draws into: Renderer pads the stage
-    // by SHAKE_MARGIN_PX on every side and widens it further under camera
-    // pull-back (CameraDirector.zoom), so the live canvas is routinely
-    // wider/taller than the nominal dims these points were computed
-    // against. Every other sky object in this file (stars, constellation
-    // weaver, dust lanes...) stores a FRACTION and rescales against the
-    // actual canvas at draw time for exactly this reason; SkyVoyage never
-    // did, so her whole sky-writing trail sat pinned to the nominal span
-    // while the live frame around it grew -- reading as drawn in the wrong
-    // part of the screen, and (since the terrain silhouette below IS
-    // rescaled to the live canvas every frame) landing in front of terrain
-    // it should have been safely behind. This.w/this.h are the same
-    // canvasWidth/canvasHeight Midasus was constructed with, so they're the
-    // correct reference frame to rescale against.
+    // SkyVoyage stores points in Midasus's nominal stage coordinates.
+    // Scale the whole chart to the padded sky viewport, just like the
+    // starfield and constellations that store their positions as fractions.
     const sx = canvas.width / this.w, sy = canvas.height / this.h;
     const X = (x) => x * sx, Y = (y) => y * sy;
 
@@ -2467,7 +2450,7 @@ export class BiomeManager {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.lineCap = ctx.lineJoin = 'round';
-    // Bake settled strokes at nominal stage resolution once. Zoom, resize
+    // Bake settled strokes at nominal stage resolution once. Resizing
     // and the shared beat pulse then cost one blit without re-tessellating
     // thousands of samples every frame. Keep the twinkling stars live.
     const inkAlpha = capFlashAlpha(0.26 + 0.06 * pulse, this.reducedFlash);
@@ -3548,7 +3531,7 @@ export class BiomeManager {
     // Matches the old constant exactly at the nominal 720-tall stage.
     const R = Math.max(14, canvas.height * 0.0361) * app.scale;
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = alpha * 0.62;
     const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 2.2);
     halo.addColorStop(0, MOON_HALO_COLOR);
     halo.addColorStop(1, 'rgba(0,0,0,0)');
@@ -3557,16 +3540,9 @@ export class BiomeManager {
     ctx.arc(cx, cy, R * 2.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Opaque backing disc, full moon radius: blocks whatever was drawn
-    // earlier this frame -- the star field, ambient constellations, Midasus's
-    // sky voyage -- from showing through the moon. Without this the dark
-    // limb was only as opaque as the earthshine fill just below (~13%), so
-    // anything sitting behind an unlit crescent moon stayed almost fully
-    // visible right through its own disc. Same alpha as the moon itself so
-    // it fades out in step at moonrise/moonset instead of ever occluding
-    // more than the visible moon does.
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = '#000000';
+    // Keep the silhouette opaque while the halo and surface lighting fade.
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = MOON_SHADOW_COLOR;
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.fill();
@@ -6037,7 +6013,7 @@ export class BiomeManager {
     return out.sort((a, b) => a.depth01 - b.depth01);
   }
 
-  _drawGround(ctx, canvas, worldX, originX, A, B, t, mountainTint = null) {
+  _drawGround(ctx, canvas, worldX, originX, A, B, t, mountainTint = null, tetonNight = null) {
     // Match the mountains' own contrast-corrected tint when it's handed in
     // (draw()'s per-frame guard against a dark palette washing out at
     // night) rather than re-deriving the raw, uncorrected silhouette --
@@ -6079,6 +6055,9 @@ export class BiomeManager {
       const strokePath = this._terrainTopPath(bars, canvas.height, false, canvas.width);
       ctx.fillStyle = groundColor;
       ctx.fill(fillPath);
+      const photoGround = tetonNight !== null
+        && drawTetonGround(ctx, canvas, worldX - originX,
+          bars.reduce((top, bar) => Math.min(top, bar.y), this.groundY - 32), tetonNight, fillPath);
       // Aerial perspective for the ground.
       //
       // Every range got this in Stage 3 of the mountain overhaul; the ground
@@ -6104,7 +6083,7 @@ export class BiomeManager {
         ctx.fillStyle = depth;
         ctx.fill(fillPath);
       }
-      this._drawGroundInterior(ctx, canvas, fillPath, bars, groundColor, worldX);
+      if (!photoGround) this._drawGroundInterior(ctx, canvas, fillPath, bars, groundColor, worldX);
 
       // Terrain relief: clip to the ridge and stamp a 1px-tall facing
       // strip, stretched and faded with depth. A per-pixel strip cannot
@@ -6244,7 +6223,7 @@ export class BiomeManager {
       // the pattern rides the terrain's own vertical motion. Purely
       // decorative texture over the flat fill above it, so the deepest perf
       // rung skips it outright rather than clip+draw for nothing.
-      if (!this._perf || this._perf.phenomenaFull) {
+      if (!photoGround && (!this._perf || this._perf.phenomenaFull)) {
         let minTop = canvas.height;
         for (const bar of bars) if (bar.y < minTop) minTop = bar.y;
         ctx.save();
@@ -6274,7 +6253,7 @@ export class BiomeManager {
         ctx.lineCap = 'round';
         ctx.stroke(strokePath);
       } else {
-        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+        ctx.strokeStyle = photoGround ? 'rgba(198,211,222,0.10)' : 'rgba(255,255,255,0.18)';
         ctx.lineWidth = 2;
         ctx.lineJoin = 'round';
         ctx.stroke(strokePath);
@@ -6282,6 +6261,9 @@ export class BiomeManager {
     } else {
       ctx.fillStyle = groundColor;
       ctx.fillRect(0, localGroundY, canvas.width, canvas.height - localGroundY);
+      if (!isLake && tetonNight !== null) {
+        drawTetonGround(ctx, canvas, worldX - originX, localGroundY, tetonNight);
+      }
     }
 
     if (activeFx === 'neonGrid') this._drawNeonGrid(ctx, canvas, worldX, localGroundY);

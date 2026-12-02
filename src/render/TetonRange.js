@@ -1,8 +1,5 @@
-// Each depth has its own scale and geometry. The central panorama stays
-// in view throughout a song while the wooded spur can pass the camera.
+// The alpine photo plates scroll at different speeds to give the valley depth.
 import { clamp01 } from '../utils/math.js';
-import { farShoreHeight01, FAR_SHORE_TILE_PX } from '../world/FarShore.js';
-import { danceOffset, DANCE_LAYERS } from '../world/MountainChoreo.js';
 
 const plates = new Map();
 const moonlit = new WeakMap();
@@ -20,19 +17,25 @@ export function tetonMassifForSong(seed) {
 }
 
 export function getTetonMassif(seed) {
-  const image = plates.get(tetonMassifForSong(seed));
+  return readyPlate(tetonMassifForSong(seed));
+}
+
+function readyPlate(filename) {
+  const image = plates.get(filename);
   return image?.complete && image.naturalWidth ? image : null;
 }
 
 export function preloadTetonRange(seed) {
   if (typeof Image === 'undefined') return;
   loadPlate(tetonMassifForSong(seed));
+  loadPlate('teton-midrange.webp');
   loadPlate('lodgepole-foothills.webp');
+  loadPlate('teton-ground.webp');
 }
 
 export function tetonLayout({ width, height }, groundY, worldX, swell = 0) {
-  // Both plates are 2172 × 724. Only the top 5.4% of the massif and
-  // 50% of the foothills is empty sky above the highest crown.
+  // The massif and foothills plates have different amounts of empty sky
+  // above their crowns, so each depth needs its own vertical anchor.
   const mountainW = Math.max(width * 1.18, height * 2.06);
   const mountainH = mountainW / 3;
   const margin = mountainW - width;
@@ -40,43 +43,45 @@ export function tetonLayout({ width, height }, groundY, worldX, swell = 0) {
   const pan = 0.49 + 0.48 * travel / (1 + Math.abs(travel));
   const treeW = Math.max(width * 1.42, height * 2.48);
   const treeH = treeW / 3;
+  const lakeY = groundY - height * 0.224;
+  const midW = Math.max(width * 1.24, height * 2.05);
+  const midH = midW / 3;
+  const midMargin = midW - width;
+  const midTravel = worldX * 0.09 / Math.max(1, midMargin);
+  const midPan = 0.49 + 0.48 * midTravel / (1 + Math.abs(midTravel));
   return {
     mountainX: -margin * pan,
     mountainY: height * 0.37 - mountainH * 0.054 - clamp01(swell) * height * 0.003,
     mountainW, mountainH,
+    midX: -midMargin * midPan,
+    midW, midH, midY: lakeY - midH * 0.70,
     treeW, treeH, treeY: groundY - height * 0.26 - treeH * 0.5,
     treeScroll: worldX * 0.14,
-    lakeY: groundY - height * 0.224,
+    lakeY,
   };
 }
 
-export function drawAlpineDivide(ctx, canvas, { scroll, recipe, time, groove, kick, night }) {
-  const { width, height } = canvas;
-  const sky = ctx.createLinearGradient(0, height * 0.39, 0, height * 0.76);
-  sky.addColorStop(0, 'rgba(125,154,178,0)');
-  sky.addColorStop(0.65, `rgba(125,154,178,${0.21 - night * 0.07})`);
-  sky.addColorStop(1, 'rgba(125,154,178,0)');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, height * 0.39, width, height * 0.37);
+export function drawTetonMidrange(ctx, layout, night) {
+  const range = readyPlate('teton-midrange.webp');
+  if (!range) return;
+  const { midX, midY, midW, midH } = layout;
+  ctx.drawImage(range, midX, midY, midW, midH);
+  ctx.save();
+  ctx.globalAlpha *= 0.12 + 0.52 * clamp01(night);
+  ctx.drawImage(moonlitPlate(range), midX, midY, midW, midH);
+  ctx.restore();
+}
 
-  const air = ctx.createLinearGradient(0, height * 0.51, 0, height * 0.81);
-  air.addColorStop(0, 'rgba(76,96,117,0.54)');
-  air.addColorStop(1, '#34485a');
-  ctx.fillStyle = air;
-  ctx.beginPath();
-  ctx.moveTo(0, height);
-  for (let x = 0; x < width + 16; x += 16) {
-    const distance = x + scroll;
-    const u = distance / FAR_SHORE_TILE_PX;
-    const relief = farShoreHeight01(recipe, u);
-    const ledge = Math.abs(Math.sin(u * 33 + recipe.grainPhase))
-      + 0.36 * Math.abs(Math.sin(u * 79 - recipe.grainPhase));
-    const wave = danceOffset(distance, time, groove, kick, DANCE_LAYERS.L2) * 0.16;
-    ctx.lineTo(x, height * (0.67 - 0.026 * relief - 0.009 * ledge) + wave);
-  }
-  ctx.lineTo(width, height);
-  ctx.closePath();
-  ctx.fill();
+export function drawTetonGround(ctx, canvas, scroll, top, night, path = null) {
+  const ground = readyPlate('teton-ground.webp');
+  if (!ground || top >= canvas.height) return false;
+  const height = Math.max(canvas.height - top, canvas.height * 0.25);
+  const width = height * ground.naturalWidth / ground.naturalHeight;
+  ctx.save();
+  if (path) ctx.clip(path);
+  drawMirroredPlate(ctx, canvas.width, ground, scroll, top, width, height, 0.42 * clamp01(night));
+  ctx.restore();
+  return true;
 }
 
 function moonlitPlate(image) {
@@ -133,23 +138,27 @@ export function drawLakeReflection(ctx, layout, seed, night) {
 }
 
 export function drawLodgepoleSpur(ctx, width, layout, night = 0) {
-  const foothills = plates.get('lodgepole-foothills.webp');
-  if (!foothills?.complete || !foothills.naturalWidth) return;
+  const foothills = readyPlate('lodgepole-foothills.webp');
+  if (!foothills) return;
   const { treeW, treeH, treeY, treeScroll } = layout;
-  const first = Math.floor(treeScroll / treeW);
-  for (let i = first; i * treeW - treeScroll < width; i++) {
-    const x = i * treeW - treeScroll;
+  drawMirroredPlate(ctx, width, foothills, treeScroll, treeY, treeW, treeH, 0.58 * clamp01(night));
+}
+
+function drawMirroredPlate(ctx, width, plate, scroll, y, tileW, tileH, shade) {
+  const first = Math.floor(scroll / tileW);
+  for (let i = first; i * tileW - scroll < width; i++) {
+    const x = i * tileW - scroll;
     ctx.save();
     if (Math.abs(i % 2) === 1) {
-      ctx.translate(x + treeW, treeY);
+      ctx.translate(x + tileW, y);
       ctx.scale(-1, 1);
     } else {
-      ctx.translate(x, treeY);
+      ctx.translate(x, y);
     }
-    ctx.drawImage(foothills, 0, 0, treeW + 0.5, treeH);
-    if (night > 0.02) {
-      ctx.globalAlpha *= 0.58 * night;
-      ctx.drawImage(moonlitPlate(foothills), 0, 0, treeW + 0.5, treeH);
+    ctx.drawImage(plate, 0, 0, tileW + 0.5, tileH);
+    if (shade > 0.012) {
+      ctx.globalAlpha *= shade;
+      ctx.drawImage(moonlitPlate(plate), 0, 0, tileW + 0.5, tileH);
     }
     ctx.restore();
   }

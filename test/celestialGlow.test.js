@@ -84,3 +84,15 @@ test('a near-zero alpha (body below the horizon) draws nothing at all', async ()
   bm._drawOneCelestial(ctx, 300, 100, { radius: 40, color: '#fff', haloColor: '#fff', dominant: true }, 0.01);
   assert.equal(ctx.arcs.length, 0);
 });
+
+test('the lunar disc blocks the sky even at low horizon light', async () => {
+  const { BiomeManager } = await import('../src/world/BiomeManager.js');
+  const bm = Object.create(BiomeManager.prototype);
+  const ctx = new RecordingCtx();
+  bm._drawMoon(ctx, { width: 1280, height: 720 }, 0.3, 0.25, 0, 0.5, null, null, 0.2);
+
+  const [halo, disc] = ctx.arcs;
+  assert.ok(halo.r > disc.r);
+  assert.ok(ctx.alphaAtArc[0] < 0.25);
+  assert.equal(ctx.alphaAtArc[1], 1);
+});

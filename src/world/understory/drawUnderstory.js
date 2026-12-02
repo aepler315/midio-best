@@ -19,8 +19,13 @@ function blit(ctx, canvas, strip, scrollX, yOff, alpha = 1) {
   ctx.restore();
 }
 
-export function drawUnderstoryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage = null) {
-  mgr._drawSky(ctx, canvas, A, B, t, 0.7);
+export function drawUnderstoryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage = null, skyView = null) {
+  const skyCanvas = skyView?.stage ?? canvas;
+  if (skyView) {
+    ctx.save();
+    skyView.apply();
+  }
+  mgr._drawSky(ctx, skyCanvas, A, B, t, 0.7);
 
   // Deep-sky layer ported in from BiomeManager's classic path. The canopy
   // blocks direct view of the SUN (see the veiled-celestial draw below),
@@ -29,14 +34,14 @@ export function drawUnderstoryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, 
   // Midasus's sky-writing trail, the ambient per-note constellations, and
   // reward-volley meteors never rendered here at all: the calls were left
   // behind when Understory got its own draw function.
-  mgr.drawDeepSky(ctx, skyVoyage, canvas);
+  mgr.drawDeepSky(ctx, skyVoyage, skyCanvas);
   const skyA = styleDials(mgr.visualStyle).skyWireAlpha ?? 1;
   if (skyA > 0.02) {
     const nightAlphaMul = (1 + 1.2 * 0.7) * Math.max(0.25, skyA);
-    mgr.weaver.draw(ctx, canvas, mgr.reducedFlash, nightAlphaMul);
+    mgr.weaver.draw(ctx, skyCanvas, mgr.reducedFlash, nightAlphaMul);
   }
-  if (phenomenaFull) mgr.meteors.draw(ctx, canvas, mgr.reducedFlash);
-  mgr._drawRingSystem(ctx, canvas);
+  if (phenomenaFull) mgr.meteors.draw(ctx, skyCanvas, mgr.reducedFlash);
+  mgr._drawRingSystem(ctx, skyCanvas);
 
   // The sun filters through the canopy — never directly visible, but its
   // presence is felt through god rays and dappled light patches.
@@ -47,9 +52,10 @@ export function drawUnderstoryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, 
   if (mgr._drawCelestial) {
     ctx.save();
     ctx.globalAlpha = 0.3;
-    mgr._drawCelestial(ctx, canvas, A, B, t, celestialYFrac, horizonFade(sunAlt) * 0.4, celestialXFrac);
+    mgr._drawCelestial(ctx, skyCanvas, A, B, t, celestialYFrac, horizonFade(sunAlt) * 0.4, celestialXFrac);
     ctx.restore();
   }
+  if (skyView) ctx.restore();
 
   // Canopy light shafts: diagonal beams of filtered sunlight. The heaviest
   // per-frame addition in this world (3 gradient-composited polygon fills

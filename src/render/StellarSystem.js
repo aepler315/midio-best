@@ -60,11 +60,22 @@ export function drawRingSystem(ctx, cx, cy, radius, seconds, alpha = 1) {
   ctx.save();
   ctx.globalAlpha *= alpha;
   for (const moon of satellites) drawSatellite(ctx, cx, cy, radius, seconds, moon, false);
-  // The cropped plate spans two planetary diameters. Its transparency
-  // preserves the divisions in the rings and the sky seen between them.
   const width = radius * 4.02;
   const height = width * giant.naturalHeight / giant.naturalWidth;
-  ctx.drawImage(giant, cx - width / 2, cy - height / 2, width, height);
+  const x = cx - width / 2;
+  const y = cy - height / 2;
+  ctx.save();
+  ctx.globalAlpha = 1;
+  // The backing fits just inside the globe in the cropped plate. The
+  // ring gaps keep their authored alpha and the far satellites pass behind.
+  ctx.fillStyle = '#1c1a1a';
+  ctx.beginPath();
+  ctx.ellipse(x + width * 0.488, y + height * 0.504, width * 0.242, height * 0.478, 0, 0, Math.PI * 2);
+  ctx.fill();
+  const exposure = 0.58 + 0.31 * Math.min(1, alpha);
+  ctx.filter = `brightness(${exposure}) saturate(0.84)`;
+  ctx.drawImage(giant, x, y, width, height);
+  ctx.restore();
   for (const moon of satellites) drawSatellite(ctx, cx, cy, radius, seconds, moon, true);
   ctx.restore();
   return true;

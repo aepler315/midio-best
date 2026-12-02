@@ -20,22 +20,27 @@ function blit(ctx, canvas, strip, scrollX, yOff, alpha = 1) {
   ctx.restore();
 }
 
-export function drawFoundryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage = null) {
-  mgr._drawSky(ctx, canvas, A, B, t, 0.85);
+export function drawFoundryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage = null, skyView = null) {
+  const skyCanvas = skyView?.stage ?? canvas;
+  if (skyView) {
+    ctx.save();
+    skyView.apply();
+  }
+  mgr._drawSky(ctx, skyCanvas, A, B, t, 0.85);
 
   // Deep-sky layer ported in from BiomeManager's classic path -- the same
   // celestial body here is "often veiled behind smoke", not always, so the
   // sky above the furnace glow can still carry Midasus's sky-writing trail,
   // the ambient constellations, and reward-volley meteors. Missing here
   // only because Foundry got its own draw function without them.
-  mgr.drawDeepSky(ctx, skyVoyage, canvas);
+  mgr.drawDeepSky(ctx, skyVoyage, skyCanvas);
   const skyA = styleDials(mgr.visualStyle).skyWireAlpha ?? 1;
   if (skyA > 0.02) {
     const nightAlphaMul = (1 + 1.2 * 0.85) * Math.max(0.25, skyA);
-    mgr.weaver.draw(ctx, canvas, mgr.reducedFlash, nightAlphaMul);
+    mgr.weaver.draw(ctx, skyCanvas, mgr.reducedFlash, nightAlphaMul);
   }
-  if (phenomenaFull) mgr.meteors.draw(ctx, canvas, mgr.reducedFlash);
-  mgr._drawRingSystem(ctx, canvas);
+  if (phenomenaFull) mgr.meteors.draw(ctx, skyCanvas, mgr.reducedFlash);
+  mgr._drawRingSystem(ctx, skyCanvas);
 
   // Celestial body — often veiled behind smoke, small in the hot palettes.
   const moonAlt = Math.max(dn.moonAlt, 0.30);
@@ -43,14 +48,15 @@ export function drawFoundryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
   const celestialXFrac = celestialXFracFor(dn.moonAz01 ?? 0.60);
   const sunUp = (dn.sunAlt ?? 0) > 0.01;
   if (sunUp) {
-    mgr._drawCelestial?.(ctx, canvas, A, B, t, celestialYFrac, horizonFade(moonAlt) * 0.5, celestialXFrac);
+    mgr._drawCelestial?.(ctx, skyCanvas, A, B, t, celestialYFrac, horizonFade(moonAlt) * 0.5, celestialXFrac);
   } else {
     mgr._drawMoon(
-      ctx, canvas, celestialYFrac, horizonFade(moonAlt) * 0.5,
+      ctx, skyCanvas, celestialYFrac, horizonFade(moonAlt) * 0.5,
       0, celestialXFrac,
       0.5, 1.0, mgr._moonPhase01?.() ?? 0.45,
     );
   }
+  if (skyView) ctx.restore();
 
   const { from, to } = mgr.currentBlend || { from: A.name, to: B.name };
   const skyHorizon = mgr._rotated(mgr.lerpCache.get(A.sky[2], B.sky[2], t));
