@@ -794,6 +794,8 @@ export class Simulation {
     const gridFix = this.syncMonitor.consumeCorrection();
     if (gridFix != null) this.beatAnchor.anchorMs += gridFix;
     this.ensemble.update(nowMs, dtSec, this.vibe, this.jump.beatPeriodMs, this.beatAnchor, this.hype.buildUp);
+    this.ensemble.phraseMoves(nowMs - this.visualLagMs, this.phrases, this.jump.beatPeriodMs,
+      (0.65 + 0.35 * this.vibe.epic) * (this.reducedFlash ? 0.45 : 1));
     // A scene transition is a rare cue for the whole trio to share a brief
     // tumble accent (see EnsembleDirector.maybeTumble) -- one-frame lag
     // against biomes.update() below is inaudible/invisible at 16ms.
@@ -814,7 +816,7 @@ export class Simulation {
       this._pendingDiscReason = null;
     }
     // Midio roams toward his ensemble anchor -- slow, never gameplay-fast.
-    const dxA = this.ensemble.anchors[0].x - this.midio.screenX;
+    const dxA = this.ensemble.anchors[0].x + this.ensemble.parts[0].travel - this.midio.screenX;
     this.midio.screenX += Math.max(-30 * dtSec, Math.min(30 * dtSec, dxA));
     this.jump.update(nowMs);
     this.midio.y = this.jump.y;
@@ -958,6 +960,7 @@ export class Simulation {
     }
 
     this.midasus.update(nowMs, dtSec, this.calm.level, {
+      part: this.ensemble.parts[2],
       x: this.ensemble.anchors[2].x, y: this.ensemble.anchors[2].y,
       phase: this.ensemble.phase(2), melt: 2 + 4.5 * this.vibe.epic, epic: this.vibe.epic,
       interests: babyInterests, pointer: this.pointer,
@@ -1005,7 +1008,8 @@ export class Simulation {
       this.camera.shake(5);
     }
     this.broshi.update(nowMs, dtSec, this.midio, this.energyCurves, this.worldX, this.midio.groundY, this.calm.level, {
-      trailX: this.ensemble.anchors[1].x, phase: this.ensemble.phase(1), melt: 1.8 + 4 * this.vibe.epic,
+      part: this.ensemble.parts[1],
+      trailX: this.ensemble.anchors[1].x + this.ensemble.parts[1].travel, phase: this.ensemble.phase(1), melt: 1.8 + 4 * this.vibe.epic,
       // He needs to know how wide the shot is, or he cannot tell that the
       // formation anchor has roamed him off the left edge.
       stageW: this.stageW,

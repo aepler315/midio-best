@@ -289,6 +289,12 @@ export class MidioPerformer {
         this._nextBlinkMs = nowMs + BLINK_MIN_GAP_MS + this.rand() * BLINK_JITTER_MS;
       }
     }
+    const part = ensemble?.parts?.[0];
+    if (part && !jump.airborne && nowMs >= this._flourishUntilMs) {
+      midio.leanDeg += part.bank;
+      midio.scaleX *= 1 + part.squash * 0.7;
+      midio.scaleY *= 1 - part.squash;
+    }
     // Closed-form beat flash (ChoreoClock): the mountains' kickEnv anchored
     // on the kick's true onset, evaluated on the heard clock -- exact shape
     // at any step rate, peak aligned with the audible hit.

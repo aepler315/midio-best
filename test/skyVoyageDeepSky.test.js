@@ -122,3 +122,64 @@ test('drawDeepSky is a no-op with no voyage', () => {
   assert.doesNotThrow(() => bm.drawDeepSky(ctx, null, { width: 1280, height: 720 }));
   assert.equal(ctx.points.length, 0);
 });
+
+test('a lyric keeps its separate strokes through reentry, crystallization and the finale', () => {
+  const v = new SkyVoyage(45);
+  v.trigger(0, { x: 200, y: 300 }, 1280, 720, 'HI');
+  let heardMs = 0;
+  const frameMs = 1000 / 120;
+  const until = (time) => {
+    while (heardMs < time) {
+      heardMs += frameMs;
+      v.update(heardMs, frameMs / 1000, 0.4, { x: 380, y: 210 });
+    }
+  };
+  until(14000); // her lyric occupies the middle six-second pass
+  assert.equal(v._figureIdx, 1);
+  v.forceEnd(heardMs);
+  const lyric = v.constellations.at(-1);
+  assert.ok(lyric.points.filter(p => p.gap).length >= 3, 'separate pen strokes survive');
+  until(15000);
+  const bm = fakeManager(1280, 720);
+  bm.tSec = heardMs / 1000;
+  const ctx = fakeCtx();
+  bm.drawDeepSky(ctx, v, { width: 1280, height: 720 });
+  assert.equal(v.phase, VoyagePhase.IDLE);
+  const last = lyric.points.at(-1);
+  assert.ok(ctx.points.some(([x, y]) => x === last.x && y === last.y), 'no gap in visibility after landing');
+  until(60000);
+  v.detonateAtlas(heardMs);
+  assert.ok(v.atlas.some(entry => entry.points === lyric.points), 'the complete geometry survives the finale');
+});
+
+test('settled ink paints each stroke once, including pen lifts, across zooms and later voyages', (t) => {
+  const calls = [];
+  class Sheet {
+    constructor() { this.ctx = { ...fakeCtx(), canvas: this }; }
+    getContext() {
+      this.ctx.moveTo = (x, y) => calls.push(['move', x, y]);
+      this.ctx.lineTo = (x, y) => calls.push(['line', x, y]);
+      return this.ctx;
+    }
+  }
+  const original = globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas = Sheet;
+  t.after(() => {
+    if (original) globalThis.OffscreenCanvas = original;
+    else delete globalThis.OffscreenCanvas;
+  });
+  const bm = fakeManager(1280, 720), ctx = fakeCtx(), v = new SkyVoyage(42);
+  const blits = [];
+  ctx.drawImage = (_img, x, y, w, h) => blits.push([w, h]);
+  const segment = { points: [{ x: 90, y: 55 }, { x: 92, y: 56 }, { x: 110, y: 60, gap: true }], stars: [], hue: 90 };
+  v.atlas.push(segment);
+  bm.drawDeepSky(ctx, v, { width: 1600, height: 900 });
+  assert.deepEqual(calls, [['move', 90, 55], ['line', 92, 56], ['move', 110, 60]]);
+  for (let i = 0; i < 100; i++) bm.drawDeepSky(ctx, v, { width: 1536, height: 864 });
+  assert.equal(calls.length, 3, 'historical points are never retraced');
+  assert.equal(blits.length, 101);
+  assert.deepEqual(blits.at(-1), [1536, 864]);
+  v.atlas.push(segment);
+  bm.drawDeepSky(ctx, v, { width: 1280, height: 720 });
+  assert.equal(calls.length, 6, 'append only the new drawing');
+});

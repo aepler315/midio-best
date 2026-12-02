@@ -88,10 +88,10 @@ export class SoundfontLibrary {
    * that doesn't implement the manifest route.
    * @returns {Promise<number>} how many fonts were loaded
    */
-  async autoLoadFromServer(baseUrl = './soundfonts/') {
+  async autoLoadFromServer(baseUrl = './soundfonts/', manifestUrl = baseUrl) {
     let names;
     try {
-      const res = await fetch(baseUrl);
+      const res = await fetch(manifestUrl);
       if (!res.ok) return 0;
       names = await res.json();
       if (!Array.isArray(names)) return 0;

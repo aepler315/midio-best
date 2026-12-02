@@ -8,6 +8,7 @@ import { ensureContrast, styleDials } from '../../render/VisualStyle.js';
 import { groundGlowLights } from '../../render/LightField.js';
 import { celestialYFracFor, celestialXFracFor, horizonFade } from '../DayNight.js';
 import { hexToRgb, hexLerp } from '../../utils/color.js';
+import { drawRingSystem } from '../../render/StellarSystem.js';
 
 const LAYER_RATIOS = { L2: 0.04, L3: 0.10, L4: 0.22, L5: 0.50 };
 const Y_OFF = { L2: 6, L3: 18, L4: 40, L5: 68 };
@@ -31,7 +32,8 @@ function drawPrimary(mgr, ctx, canvas, cyFrac, cxFrac, alpha, color, haloColor, 
   if (alpha <= 0.02) return;
   const app = mgr._celestialApproachAt(canvas, canvas.width * cxFrac, canvas.height * cyFrac);
   const cx = app.x, cy = app.y;
-  const R = Math.max(60, baseRadius * 2.6) * app.scale;
+  const R = Math.min(canvas.height * 0.21, Math.max(30, baseRadius * 0.65) * app.scale);
+  if (drawRingSystem(ctx, cx, cy, R, mgr.tSec, alpha)) return;
 
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -86,21 +88,26 @@ function drawPrimary(mgr, ctx, canvas, cyFrac, cxFrac, alpha, color, haloColor, 
   ctx.restore();
 }
 
-export function drawFarsideWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage = null) {
-  mgr._drawSky(ctx, canvas, A, B, t, 1);
+export function drawFarsideWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn, phenomenaFull, particleMul, groundView, skyVoyage = null, skyView = null) {
+  const skyCanvas = skyView?.stage ?? canvas;
+  if (skyView) {
+    ctx.save();
+    skyView.apply();
+  }
+  mgr._drawSky(ctx, skyCanvas, A, B, t, 1);
 
   // Deep-sky layer ported in from BiomeManager's classic path -- an airless
   // sky "full of stars" is exactly where Midasus's sky-writing trail, the
   // ambient per-note constellations, and reward-volley meteors belong most.
   // This never rendered here before: the classic path's calls were left
   // behind when Far Side got its own draw function.
-  mgr.drawDeepSky(ctx, skyVoyage, canvas);
+  mgr.drawDeepSky(ctx, skyVoyage, skyCanvas);
   const skyA = styleDials(mgr.visualStyle).skyWireAlpha ?? 1;
-  if (phenomenaFull && skyA > 0.02) {
+  if (skyA > 0.02) {
     const nightAlphaMul = (1 + 1.2 * 1) * Math.max(0.25, skyA);
-    mgr.weaver.draw(ctx, canvas, mgr.reducedFlash, nightAlphaMul);
+    mgr.weaver.draw(ctx, skyCanvas, mgr.reducedFlash, nightAlphaMul);
   }
-  if (phenomenaFull) mgr.meteors.draw(ctx, canvas, mgr.reducedFlash);
+  if (phenomenaFull) mgr.meteors.draw(ctx, skyCanvas, mgr.reducedFlash);
 
   // Stars: always at full brightness, never twinkle (no atmosphere).
   // Use the existing star catalogue at full fidelity.
@@ -108,7 +115,7 @@ export function drawFarsideWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
   if (showStars && mgr.starCatalogue) {
     ctx.save();
     ctx.globalAlpha = 1.0;
-    mgr.starCatalogue.draw(ctx, canvas, mgr.tSec * 1000, {
+    mgr.starCatalogue.draw(ctx, skyCanvas, mgr.tSec * 1000, {
       twinkle: false,
       night: 1,
       reducedFlash: mgr.reducedFlash,
@@ -124,9 +131,10 @@ export function drawFarsideWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
   const primaryC = mgr._rotated ? mgr._rotated(A.celestial.color) : A.celestial.color;
   const primaryHalo = mgr._rotated ? mgr._rotated(A.celestial.haloColor) : A.celestial.haloColor;
   drawPrimary(
-    mgr, ctx, canvas, celestialYFrac, celestialXFrac, horizonFade(moonAlt),
+    mgr, ctx, skyCanvas, celestialYFrac, celestialXFrac, horizonFade(moonAlt),
     primaryC, primaryHalo, A.celestial.radius || 120,
   );
+  if (skyView) ctx.restore();
 
   const { from, to } = mgr.currentBlend || { from: A.name, to: B.name };
   const skyHorizon = mgr._rotated(mgr.lerpCache.get(A.sky[2], B.sky[2], t));

@@ -176,6 +176,7 @@ export function runChoreo(song, { stepMs = STEP_MS, energyCurves = null } = {}) 
     calm.update(t, dtSec, energy);
     vibe.update(t, dtSec, energy);
     ensemble.update(t, dtSec, vibe, jump.beatPeriodMs, null, hype.buildUp);
+    ensemble.phraseMoves(t, phrases, jump.beatPeriodMs, 0.65 + 0.35 * vibe.epic);
     if (pendingDiscReason) {
       ensemble.maybeDisc(t, pendingDiscReason, vibe.epic);
       pendingDiscReason = null;
@@ -201,12 +202,13 @@ export function runChoreo(song, { stepMs = STEP_MS, energyCurves = null } = {}) 
     broshi.update(t, dtSec, midio, energy, 0, 540, calm.level, {
       justClean: combo.justClean, justLanded: !!jump.pendingLanding,
       midioAirborne: jump.airborne, discCue: ensemble.discCue,
-      trailX: midio.screenX - 180,
+      part: ensemble.parts[1], trailX: midio.screenX - 180 + ensemble.parts[1].travel,
     }, null);
     if (broshi.hopY > 4 && lastHopY <= 4) log.hops.push(t);
     lastHopY = broshi.hopY;
 
-    midasus.update(t, dtSec, calm.level, { justClean: combo.justClean, discCue: ensemble.discCue }, 1, null);
+    midasus.update(t, dtSec, calm.level, { x: ensemble.anchors[2].x, y: ensemble.anchors[2].y,
+      phase: ensemble.phase(2), part: ensemble.parts[2], justClean: combo.justClean, discCue: ensemble.discCue }, 1, null);
     if (midasus._discStartMs !== lastMidasusDisc && Number.isFinite(midasus._discStartMs) && midasus._discStartMs > 0) {
       log.midasusDisc.push(midasus._discStartMs);
       lastMidasusDisc = midasus._discStartMs;

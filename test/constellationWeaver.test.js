@@ -71,7 +71,7 @@ test('a full figure seeds then connects, closing after targetCount-1 edge-reveal
   const weaver = new ConstellationWeaver(5, 1280, 720);
   let t = 0;
   // Feed onsets until the first figure is committed (moves out of `building`).
-  for (let i = 0; i < 40 && !((weaver.figures.length === 1) && !weaver.building); i++) {
+  for (let i = 0; i < 200 && !((weaver.figures.length === 1) && !weaver.building); i++) {
     weaver.onMelody(melodyEvt(t, 60 + i));
     t += 100;
   }
@@ -83,51 +83,38 @@ test('a full figure seeds then connects, closing after targetCount-1 edge-reveal
   assert.equal(fig.phase, 'holding');
 });
 
-test('caps hold under a 300-onset spam: figures, dots, and stars stay bounded, no NaN', () => {
-  const weaver = new ConstellationWeaver(9, 1280, 720);
-  let t = 0;
-  for (let i = 0; i < 300; i++) {
-    weaver.onMelody(melodyEvt(t, (i * 7) % 128, 0.5));
-    weaver.onKick(0.6);
-    weaver.update(t, 0.1);
-    t += 100;
+test('a busy song retains the first figure and builds a bounded chart', () => {
+  const w = new ConstellationWeaver(9, 1280, 720, 300000);
+  let first;
+  for (let t = 0; t < 300000; t += 50) {
+    w.onMelody(melodyEvt(t));
+    w.update(t, 0.05);
+    first ??= w.figures[0];
   }
-  // Figures now retire into a graceful fade (over FADE_MS) instead of being
-  // deleted outright, so more than MAX_ACTIVE_FIGURES(3) can be tracked at
-  // once while old ones fade out -- bounded by the hard MAX_TRACKED_FIGURES
-  // safety net (3x that) rather than the old instant-cap of 3.
-  assert.ok(weaver.figures.length <= 9, `figures should stay bounded (<=9), got ${weaver.figures.length}`);
-  assert.ok(weaver.stars.length <= 6, `stars should cap at 6, got ${weaver.stars.length}`);
-  // The dot cap (MAX_DOTS=40) now retires figures into a graceful fade
-  // rather than deleting them outright, and a fading figure keeps its dots
-  // until FADE_MS elapses -- so total dots can briefly overshoot 40 while
-  // several figures fade out at once under sustained spam. The real
-  // guarantee is MAX_TRACKED_FIGURES(9) figures at FIGURE_DOTS_MAX(8) dots
-  // each, worst case.
-  let totalDots = weaver.building ? weaver.building.dots.length : 0;
-  for (const f of weaver.figures) totalDots += f.dots.length;
-  assert.ok(totalDots <= 72, `total dots should stay bounded (<=72), got ${totalDots}`);
-  for (const f of weaver.figures) {
-    for (const d of f.dots) assert.ok(Number.isFinite(d.x) && Number.isFinite(d.y));
-  }
-  assert.ok(Number.isFinite(weaver.pulse));
+  w.update(400000, 100);
+  assert.equal(w.stars[0], first);
+  assert.ok(w.stars.length >= 12 && w.stars.length <= 18);
+  assert.ok(w.stars.at(-1).holdStartMs > 260000, 'leave room for a late-song drawing');
+  const ctx = fakeCtx2d();
+  w.draw(ctx, { width: 1280, height: 720 });
+  for (const p of first.dots) assert.ok(ctx.arcs.some(a => a.x === p.x && a.y === p.y));
 });
 
-test('figures drain over time: hold then fade then gone (or crystallized), no NaN', () => {
-  const weaver = new ConstellationWeaver(3, 1280, 720);
+test('fast chords cannot skip a glyph edge or reveal all its stars at once', () => {
+  const w = new ConstellationWeaver(3, 1280, 720);
+  w.hintGlyph('heart');
+  for (let i = 0; i < 300; i++) w.onMelody(melodyEvt(0));
+  assert.equal(w.building.visibleDots, 1);
+  assert.equal(edgeRevealFrac(w.building, 0), 0);
   let t = 0;
-  // Complete one figure quickly.
-  while (!weaver.figures.length) { weaver.onMelody(melodyEvt(t, 64)); t += 50; }
-  assert.equal(weaver.figures.length, 1);
-  // Advance well past hold (5000ms) + fade (3000ms).
-  for (let i = 0; i < 200; i++) {
-    weaver.update(t, 0.1);
-    t += 100;
+  while (w.building.phase === 'seeding') {
+    t += 500;
+    w.onMelody(melodyEvt(t));
   }
-  assert.equal(weaver.figures.length, 0, 'the figure should have fully drained');
-  assert.ok(weaver.stars.length === 0 || weaver.stars.length === 1);
+  for (let i = 0; i < 40; i++) w.onMelody(melodyEvt(t + 200));
+  const partial = edgeRevealFrac(w.building, t + 200) * (w.building.targetCount - 1);
+  assert.ok(partial > 0 && partial < 1);
 });
-
 test('update(nowMs, 0) is a state no-op for timers', () => {
   const weaver = new ConstellationWeaver(1, 1280, 720);
   weaver.onMelody(melodyEvt(0, 60));

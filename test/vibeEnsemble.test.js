@@ -5,6 +5,7 @@ import { EnsembleDirector } from '../src/sim/EnsembleDirector.js';
 import { meltMesh } from '../src/render/MeshDrawer.js';
 import { radialMesh } from '../src/render/meshes.js';
 import { Role } from '../src/core/NoteEvent.js';
+import { PhraseTracker } from '../src/core/PhraseTracker.js';
 
 const STEP = 1 / 120;
 
@@ -215,4 +216,38 @@ test('meltMesh flows every rim vertex, holds the hub, and stays bounded', () => 
   assert.ok(delta > 0.05, 'the melt must keep flowing over time');
   // Zero melt is the identity.
   assert.equal(meltMesh(mesh, 0, -20, 3.7, 0, 1), mesh);
+});
+
+test('the trio passes a cue between distinct parts and rests between phrases', () => {
+  const band = new EnsembleDirector(3);
+  const phrases = new PhraseTracker([]);
+  band.phraseMoves(250, phrases, 500);
+  assert.ok(band.parts[0].bank > 0, 'Midio initiates the relay');
+  assert.equal(band.parts[1].bank, 0);
+  assert.equal(band.parts[2].bank, 0);
+  band.phraseMoves(1150, phrases, 500);
+  assert.ok(band.parts[1].lift > 0, 'Broshi springs in answer');
+  assert.ok(band.parts[2].lift > 0, 'Midasus starts her longer rising bank');
+
+  const signatures = new Set();
+  for (let phrase = 0; phrase < 3; phrase++) {
+    band.phraseMoves(phrase * phrases.fallbackPhraseMs + 1150, phrases, 500);
+    signatures.add(JSON.stringify(band.parts));
+    band.phraseMoves(phrase * phrases.fallbackPhraseMs + 4900, phrases, 500);
+    assert.ok(band.parts.every(part => Object.values(part).every(value => value === 0)));
+  }
+  assert.equal(signatures.size, 3);
+});
+
+test('dance steps stretch to a slower bar and scale down for an absent partner', () => {
+  const band = new EnsembleDirector(3);
+  const fast = new PhraseTracker([{ ms: 0 }, { ms: 2000 }]);
+  const slow = new PhraseTracker([{ ms: 0 }, { ms: 3000 }]);
+  band.phraseMoves(500, fast, 500);
+  const fastBow = band.parts[0].bank;
+  band.phraseMoves(750, slow, 500);
+  assert.equal(band.parts[0].bank, fastBow);
+  band.weights[2] = 0.25;
+  band.phraseMoves(750, slow, 500);
+  assert.equal(band.parts[0].bank, fastBow * 0.25);
 });

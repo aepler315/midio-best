@@ -6,6 +6,7 @@ import { Role } from '../core/NoteEvent.js';
 import { CHOREO_LEAD_MS, apexHopY, visualNow } from '../core/ChoreoClock.js';
 import { clamp, clamp01, smoothstep, mulberry32, lerp, softRepel1D } from '../utils/math.js';
 import { spectralHue, easeHueDeg, SlashBurst } from '../render/stellar.js';
+import { broshiSurfaceHue } from '../render/ColorLaw.js';
 import { RABID_WEIGHTS } from '../audio/bands.js';
 import { ObjectPool } from '../utils/ObjectPool.js';
 import { BROSHI_BODY, BROSHI_HEAD, BROSHI_JAW, BROSHI_EYE, BROSHI_TAIL } from '../render/meshes.js';
@@ -721,6 +722,15 @@ export class Broshi {
     // Watch him fly: tilts up on top of the head-bob while Midio's airborne.
     this.neckAngle -= this._watchLift * 18;
 
+    if (ensemble?.part) {
+      const { lift, bank, squash } = ensemble.part;
+      this.hopY += lift;
+      this.neckAngle += bank;
+      this.tailAngle -= bank * 1.5;
+      this.squashY *= 1 - squash;
+      this.squashX *= 1 + squash * .7;
+    }
+
     // --- rabid aura / drool ---
     if (this.rabid) {
       this._droolAccum += 4 * this.rho * this._particleMul * dtSec;
@@ -897,9 +907,7 @@ export class Broshi {
 
   draw(ctx, pose, lights = null, focusMul = 1) {
     if (this.burrow.depth > 0.02) return; // he's underground; Renderer draws the Burrow band instead
-    // Midasus style: a pale pitch-class spectral hue (eased in update), not
-    // the old green->red raptor skin. Rabid reads as heat/brightness below.
-    const baseHue = this.hue;
+    const baseHue = broshiSurfaceHue(this.hue);
     const x = this.renderX;
     const y = this.groundY - this.hopY;
 

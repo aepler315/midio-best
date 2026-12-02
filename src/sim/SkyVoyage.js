@@ -3,7 +3,7 @@
 // geometric recipes (Lissajous, epicycle, superformula, rose, hypotrochoid,
 // Thomas attractor) that stay intentional math while varying per voyage.
 // A persistent trail sky-writes the geometry; completed figures freeze into
-// fading constellations. Pure phase/position logic here; BiomeManager draws
+// permanent constellations. Pure phase/position logic here; BiomeManager draws
 // it (see drawDeepSky) behind the mountain silhouettes, and Midasus.js hides
 // her normal glyph for the phases where she isn't "here."
 import { mulberry32, clamp, lerp } from '../utils/math.js';
@@ -28,7 +28,8 @@ const REENTRY_SEC = 0.62;
 // as traveling away rather than cutting to a dot.
 const WINDUP_SCALE_PEAK = 1.35;
 const ASCENT_SCALE_FAR = 0.25;
-const FIGURE_SEC = 3.2;
+export const FIGURE_SEC = 6;
+const CURVE_TIME_SEC = 3.2; // old figure sweep, spread over the slower pen pass
 const FIGURES_PER_VOYAGE = 3;
 const FIGURE_RADIUS_PX = 130;
 // _bakeRecipe's `scale` for the eight math families tops out at 0.82+0.36=1.18
@@ -40,13 +41,10 @@ const FIGURE_RADIUS_PX = 130;
 // to whichever figure a given voyage can actually draw.
 const FIGURE_SCALE_MAX = 1.18;
 const LYRIC_TEXT_SCALE = 2.2;
-const TRAIL_SEC = 3.2;
-const TRAIL_MAX_PTS = 400;
+
 // Trail segments longer than this are a teleport chord — skip them in draw.
 export const TRAIL_GAP_PX = 28;
 const CONSTELLATION_LIFE_SEC = 6;
-const CONSTELLATION_MAX = 4;
-const ATLAS_MAX = 8; // permanent star-map entries; oldest myths fade first
 // Navigational atlas: the next voyage is drawn toward the densest cluster
 // of her own past figures -- she revisits her myths.
 const NAV_CLUSTER_RADIUS_PX = 140;
@@ -154,9 +152,11 @@ export class SkyVoyage {
   }
 
   /** The finale: every atlas star detonates, staggered like popcorn, and
-   * the map is spent. One-shot per accumulation; no-op on an empty sky. */
+   * the ink underneath each burst remains. One burst per chart entry. */
   detonateAtlas(nowMs) {
     for (const entry of this.atlas) {
+      if (entry.detonated) continue;
+      entry.detonated = true;
       for (const s of entry.stars) {
         this.novae.push({
           x: s.x, y: s.y, hue: entry.hue, phase: s.phase,
@@ -164,7 +164,6 @@ export class SkyVoyage {
         });
       }
     }
-    this.atlas = [];
   }
 
   /** A melody onset while she's away: retunes the Lissajous knot to the
@@ -311,6 +310,7 @@ export class SkyVoyage {
    * (e.g. the song is ending and everyone needs to come home). No-op if idle. */
   forceEnd(nowMs) {
     if (!this.active || this.phase === VoyagePhase.REENTRY) return;
+    if (this.phase === VoyagePhase.DEEP_SPACE) this._stampConstellation(nowMs);
     this._beginReentry(nowMs, this._startPos);
   }
 
@@ -539,6 +539,7 @@ export class SkyVoyage {
         } else {
           // Next figure: phase-align so she resumes near the exit, pen-up so
           // we NEVER lerp a straight chord between two different curves.
+          this.trail = [];
           this._figureTime0 = this._phaseAlignFigure(this._figureOrder[this._figureIdx], exitOff);
           this._placeOnFigure(nowMs, true);
         }
@@ -578,7 +579,7 @@ export class SkyVoyage {
     this._reentryFrom = { x: this.p.x, y: this.p.y };
     this._reentryHue0 = this.hue;
     this._diveTarget = ensembleAnchor ? { ...ensembleAnchor } : { ...this._startPos };
-    this._pushTrail(nowMs, true);
+    this.trail = [];
   }
 
   /** Unit offset of a screen point relative to the deep-sky station. */
@@ -621,14 +622,18 @@ export class SkyVoyage {
   /** Evaluate the current figure at the live clock and write p (+ trail). */
   _placeOnFigure(nowMs, penUp) {
     const recipe = this._recipeAt(this._figureIdx);
-    const localT = (nowMs - this._figureStartMs) / 1000 + this._kickSmooth + (this._figureTime0 || 0);
+    const elapsed = (nowMs - this._figureStartMs) / 1000;
+    const localT = recipe.kind === 'lyricText'
+      ? elapsed
+      : elapsed * CURVE_TIME_SEC / FIGURE_SEC + this._kickSmooth + (this._figureTime0 || 0);
     const raw = this._figureOffset(recipe, localT);
     const rad = FIGURE_RADIUS_PX * (recipe.scale ?? 1);
     this.p = {
       x: this._station.x + raw.x * rad,
       y: this._station.y + raw.y * rad,
     };
-    this._pushTrail(nowMs, penUp);
+    this._pushTrail(nowMs, penUp || (raw.stroke != null && raw.stroke !== this._lastStroke));
+    this._lastStroke = raw.stroke;
   }
 
   /**
@@ -713,8 +718,8 @@ export class SkyVoyage {
       const i = Math.floor(fi);
       const frac = fi - i;
       const a = path[i], b = path[Math.min(i + 1, path.length - 1)];
-      if (b.gap) return { x: b.x, y: b.y };
-      return { x: lerp(a.x, b.x, frac), y: lerp(a.y, b.y, frac) };
+      const ink = b.gap ? b : { x: lerp(a.x, b.x, frac), y: lerp(a.y, b.y, frac) };
+      return { x: ink.x, y: ink.y, stroke: b.gap ? b.stroke : a.stroke };
     }
     if (kind === 'harmonograph') {
       const a1 = recipe.a1 ?? 2, a2 = recipe.a2 ?? 5;
@@ -759,33 +764,15 @@ export class SkyVoyage {
     // without adding shape (still record gaps so the pen lifts).
     if (last && !gap) {
       const d = Math.hypot(this.p.x - last.x, this.p.y - last.y);
-      if (d < 0.35 && nowMs - last.tMs < 12) return;
+      if (d < 1.2 || nowMs - last.tMs < 6) return;
     }
     this.trail.push({ x: this.p.x, y: this.p.y, hue: this.hue, tMs: nowMs, gap });
-    const cutoff = nowMs - TRAIL_SEC * 1000;
-    while (this.trail.length && this.trail[0].tMs < cutoff) this.trail.shift();
-    if (this.trail.length > TRAIL_MAX_PTS) this.trail.splice(0, this.trail.length - TRAIL_MAX_PTS);
   }
 
   _stampConstellation(nowMs) {
-    const figStart = this._figureStartMs;
-    // Only continuous (non-gap) samples from this figure — no pen-up jumps.
-    const points = [];
-    for (const pt of this.trail) {
-      if (pt.tMs < figStart) continue;
-      if (pt.gap && points.length > 0) break; // stop at next pen-up
-      points.push({ x: pt.x, y: pt.y });
-    }
-    if (points.length < 3) return;
-    // Dense enough that consecutive samples stay on the curve (no long chords).
-    const sampled = [];
-    const step = Math.max(1, Math.floor(points.length / 28));
-    for (let i = 0; i < points.length; i += step) sampled.push(points[i]);
-    if (sampled[sampled.length - 1] !== points[points.length - 1]) {
-      sampled.push(points[points.length - 1]);
-    }
-    this.constellations.push({ points: sampled, hue: this.hue, bornMs: nowMs });
-    if (this.constellations.length > CONSTELLATION_MAX) this.constellations.shift();
+    if (this.trail.length < 3) return;
+    const points = this.trail.map(({ x, y, gap }) => ({ x, y, gap }));
+    this.constellations.push({ points, hue: this.hue, bornMs: nowMs });
   }
 
   /** A constellation past its bright fade doesn't vanish -- it crystallizes
@@ -794,11 +781,12 @@ export class SkyVoyage {
     const keep = [];
     for (const c of this.constellations) {
       if (nowMs - c.bornMs < CONSTELLATION_LIFE_SEC * 1000) { keep.push(c); continue; }
+      const stride = Math.max(1, Math.ceil(c.points.length / 16));
       this.atlas.push({
-        stars: c.points.map((p) => ({ x: p.x, y: p.y, phase: this.rand() * Math.PI * 2 })),
+        points: c.points,
+        stars: c.points.filter((_, i) => i % stride === 0).map((p) => ({ x: p.x, y: p.y, phase: this.rand() * Math.PI * 2 })),
         hue: c.hue,
       });
-      if (this.atlas.length > ATLAS_MAX) this.atlas.shift();
     }
     this.constellations = keep;
   }

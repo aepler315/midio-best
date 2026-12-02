@@ -6,7 +6,7 @@ import { MIDIO_MESH, MIDIO_BODY, MIDIO_EYE, MIDIO_EYE_CY, MIDIO_EYE_SOCKET_R, mi
 import { computeRestLengths, drawMeshPart, displaceMeshRadial, meltMesh, lerpMesh, applyTransform, drawGlowHalo } from './MeshDrawer.js';
 import { midioMotion } from './MidioMotion.js';
 import { easeHueDeg } from './stellar.js';
-import { MIDIO_IDENTITY_HUE, REWARD_HUE } from './ColorLaw.js';
+import { MIDIO_IDENTITY_HUE, REWARD_HUE, midasusSurfaceHue } from './ColorLaw.js';
 import { EpicycleShow } from './EpicycleShow.js';
 import { ComposerStrip } from './ComposerStrip.js';
 import { RainbowBrush } from './RainbowBrush.js';
@@ -250,16 +250,8 @@ export class Renderer {
     //
     // Pulling back used to widen the SAME zoomed transform the sky and
     // mountains use, which shrinks literally everything uniformly -- the
-    // ground included, so it visibly slid up and off-true as you zoomed
-    // out. This instead leaves the ground-and-forward layers rendering at
-    // permanently fixed, zoom=1 scale and screen position; only the sky/
-    // mountain pass above (already drawn by the time this switches) uses
-    // the wider, more-compressed zoomed view. Since that pass is drawn
-    // FIRST and the ground pass paints over it afterward at a fixed
-    // position, the net effect is exactly "the ground stays put and more
-    // sky/mountain becomes visible above it" -- no new blank space is ever
-    // exposed, because the sky/mountain pass already safely covers its own
-    // (zoomed, wider) bounds the same way it always has.
+    // ground included, so it visibly slid up as you zoomed out. The
+    // mountains use the wider view while the ground keeps its original scale.
     const sxFixed = canvas.width / nominalW;
     const syFixed = canvas.height / nominalH;
     const groundViewCx = nominalW / 2 + SHAKE_MARGIN_PX;
@@ -267,6 +259,14 @@ export class Renderer {
     const groundStage = this._groundStageView || (this._groundStageView = { width: 0, height: 0 });
     groundStage.width = nominalW + 2 * SHAKE_MARGIN_PX;
     groundStage.height = nominalH + 2 * SHAKE_MARGIN_PX;
+    // Draw space in a fixed viewport. Retain the padded framing at rest
+    // so the celestial layers keep their original size and alignment.
+    const skyView = {
+      stage: groundStage,
+      apply: () => ctx.setTransform(
+        sxFixed, 0, 0, syFixed, -SHAKE_MARGIN_PX * sxFixed, -SHAKE_MARGIN_PX * syFixed,
+      ),
+    };
     const groundView = {
       stage: groundStage,
       apply: () => {
@@ -278,9 +278,10 @@ export class Renderer {
     };
 
     if (biomeManager) {
-      biomeManager.draw(ctx, stage, pose.worldX, pose.midioX, sim.midasus ? sim.midasus.voyage : null, particleMul, perf, groundView);
+      biomeManager.draw(ctx, stage, pose.worldX, pose.midioX, sim.midasus ? sim.midasus.voyage : null, particleMul, perf, groundView, skyView);
     } else {
-      this._drawFallbackSky(ctx, stage);
+      skyView.apply();
+      this._drawFallbackSky(ctx, skyView.stage);
       groundView.apply();
       this._drawGround(ctx, groundView.stage, pose, sim.midio.groundY);
     }
@@ -302,7 +303,7 @@ export class Renderer {
     // What everyone ELSE sees: the above, plus her own glow if she's out
     // and visible (not off mid-voyage in deep space, drawn as a tiny dot).
     const midasusGlowLight = (rimLightEnabled && sim.midasus && sim.midasus.voyage.depth <= 0)
-      ? characterGlowLight(sim.midasus.p.x, sim.midasus.p.y, sim.midasus.hue, 0.25 + 0.35 * clamp01(sim.midasus.pulse - 1))
+      ? characterGlowLight(sim.midasus.p.x, sim.midasus.p.y, midasusSurfaceHue(sim.midasus.hue), 0.25 + 0.35 * clamp01(sim.midasus.pulse - 1))
       : null;
     const companionLights = midasusGlowLight ? [...worldLights, midasusGlowLight] : worldLights;
 

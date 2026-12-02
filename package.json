@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Rhythm side-scroller with free song search + optional Soulseek (bundled slskd, no API keys in the UI).",
   "scripts": {
+    "build": "node tools/build-site.mjs",
     "start": "node tools/serve.js",
     "dev": "node tools/serve.js 8080",
     "test": "node --test",

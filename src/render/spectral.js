@@ -112,16 +112,20 @@ export function spectralTokens({
 export function spectralFamily(haloHex, baseHue = 0) {
   const { r, g, b } = hexToRgb(haloHex);
   const { h, s, l } = rgbToHsl(r, g, b);
-  const familyHue = s < 12 ? baseHue : h;
+  const familyHue = s < 0.12 ? baseHue : h;
   const hexOf = (hh, ss, ll) => {
     const rgb = hslToRgb(((hh % 360) + 360) % 360, clamp01(ss / 100), clamp01(ll / 100));
     return rgbToHex(Math.round(rgb.r), Math.round(rgb.g), Math.round(rgb.b));
   };
+  // The halo warms or cools the HUD within a small daylight range. Stable
+  // accent families keep the roles legible through key and section changes.
+  const cast = Math.cos((familyHue - 45) * Math.PI / 180);
+  const lift = (l - 0.5) * 8;
   return {
-    coolHex: hexOf(familyHue + 40, Math.min(100, s + 10), Math.min(78, l + 8)),
-    warmHex: hexOf(familyHue - 30, Math.max(40, s), Math.max(20, l - 12)),
-    padHex: hexOf(familyHue + 100, Math.max(60, s), 70),
-    rhythmHex: hexOf(familyHue + 150, Math.max(70, s), 62),
+    coolHex: hexOf(207 - 6 * cast, 29, 74 + lift),
+    warmHex: hexOf(29 + 6 * cast, 41, 68 + lift),
+    padHex: hexOf(157 + 9 * cast, 18, 71 + lift),
+    rhythmHex: hexOf(15 + 5 * cast, 40, 65 + lift),
     familyHue,
   };
 }
@@ -166,10 +170,10 @@ export function easeSpectralShift(cur, target, dtSec, tauSec = 1.5) {
 export function feverStops(tonic, haloHex = '#ffd76a') {
   const base = spectralHue(tonic || 0);
   const { r, g, b } = hexToRgb(haloHex);
-  const { h, s, l } = rgbToHsl(r, g, b);
+  const { s, l } = rgbToHsl(r, g, b);
   return {
-    cool: { h: (base + 140) % 360, s: Math.min(100, s * 0.8 + 12), l: 57 },
-    warm: { h: base, s, l: Math.max(55, l) },
-    hot: { h: (base + 300) % 360, s: 90, l: 78 },
+    cool: { h: (base + 140) % 360, s: 18 + s * 14, l: 57 },
+    warm: { h: base, s: 22 + s * 18, l: 55 + l * 10 },
+    hot: { h: (base + 328) % 360, s: 45, l: 78 },
   };
 }
