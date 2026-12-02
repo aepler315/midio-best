@@ -5,7 +5,7 @@
 // coastlines, mountain profiles, and lightning all look "right". A few
 // interior points spawn shorter side branches built the same way.
 import { mulberry32 } from '../utils/math.js';
-import { capFlashAlpha } from '../ui/Accessibility.js';
+import { capFlashAlpha, flashCompositeOp } from '../ui/Accessibility.js';
 
 export function generateBolt(x0, y0, x1, y1, { displace = 70, detail = 6, branches = 3, rand = Math.random } = {}) {
   let pts = [{ x: x0, y: y0 }, { x: x1, y: y1 }];
@@ -56,11 +56,13 @@ export class LightningFX {
     this.rand = mulberry32((seed ^ 0xb01f) >>> 0 || 1);
     this._bolt = null;
     this._boltUntilMs = -Infinity;
+    this._strikeAtMs = -Infinity;
     this._nextAllowedMs = 0;
     this.flash = 0;
   }
 
   maybeTrigger(nowMs, vel, canvasWidth, groundY) {
+    this._discardFutureStrike(nowMs);
     if (vel < 0.66 || nowMs < this._nextAllowedMs) return;
     this.strike(nowMs, canvasWidth, groundY);
   }
@@ -72,6 +74,7 @@ export class LightningFX {
    *  dynamic, or too soon after a previous one, would silently do nothing.
    *  Still arms the cooldown so a cue can't machine-gun the music path. */
   strike(nowMs, canvasWidth, groundY) {
+    this._strikeAtMs = nowMs;
     this._nextAllowedMs = nowMs + COOLDOWN_MS * (0.8 + this.rand() * 0.5);
     const x = canvasWidth * (0.15 + this.rand() * 0.7);
     this._bolt = generateBolt(x, -10, x + (this.rand() * 2 - 1) * 210, groundY, {
@@ -81,14 +84,27 @@ export class LightningFX {
     this.flash = 1;
   }
 
-  update(dtSec) {
-    this.flash = Math.max(0, this.flash - dtSec / FLASH_DECAY_SEC);
+  _discardFutureStrike(nowMs) {
+    if (nowMs >= this._strikeAtMs) return;
+    this._bolt = null;
+    this._strikeAtMs = -Infinity;
+    this._boltUntilMs = -Infinity;
+    this._nextAllowedMs = 0;
+    this.flash = 0;
+  }
+
+  update(dtSec, nowMs = Infinity) {
+    this._discardFutureStrike(nowMs);
+    this.flash = Number.isFinite(nowMs)
+      ? Math.max(0, 1 - (nowMs - this._strikeAtMs) / (1000 * FLASH_DECAY_SEC))
+      : Math.max(0, this.flash - dtSec / FLASH_DECAY_SEC);
   }
 
   draw(ctx, canvas, nowMs, reducedFlash = false) {
+    if (nowMs < this._strikeAtMs) return;
     if (this.flash > 0.01) {
       ctx.save();
-      ctx.globalAlpha = capFlashAlpha(0.30 * this.flash, reducedFlash);
+      ctx.globalAlpha = (reducedFlash ? 0.06 : 0.30) * this.flash;
       ctx.fillStyle = '#dfe9ff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.restore();
@@ -96,7 +112,7 @@ export class LightningFX {
     if (!this._bolt || nowMs > this._boltUntilMs) return;
     const life = Math.max(0, Math.min(1, (this._boltUntilMs - nowMs) / BOLT_MS)); // 1 at strike -> 0 at expiry
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation = flashCompositeOp(reducedFlash);
     ctx.strokeStyle = '#eaf2ff';
     ctx.lineCap = 'round';
     for (const [pts, lw, alpha] of [[this._bolt.main, 2.6, 0.95], ...this._bolt.branches.map((b) => [b, 1.3, 0.6])]) {

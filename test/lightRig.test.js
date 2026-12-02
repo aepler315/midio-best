@@ -7,6 +7,24 @@ import { FLASH_CAP } from '../src/ui/Accessibility.js';
 
 const CANVAS = { width: 1280, height: 720 };
 
+test('Songprint can steer the spotlight without moving the beam tip', () => {
+  const rig = new LightRig(1);
+  const firstBeam = (songAim) => {
+    const path = [];
+    rig.draw({
+      save() {}, restore() {}, beginPath() {}, closePath() {}, fill() {},
+      moveTo(x, y) { path.push([x, y]); }, lineTo(x, y) { path.push([x, y]); },
+      createLinearGradient() { return { addColorStop() {} }; },
+    }, CANVAS, 640, 140, '#aab8d8', 0.5, false, { songAim });
+    return path.slice(0, 3);
+  };
+  const west = firstBeam(-1);
+  const east = firstBeam(1);
+  assert.deepEqual(west[0], [640, 140]);
+  assert.deepEqual(east[0], west[0]);
+  assert.ok(east[1][0] - west[1][0] > 200);
+});
+
 test('snapEnvelope: 0 before/at trigger, rises to ~1 by the attack boundary, decays afterward', () => {
   assert.equal(snapEnvelope(-10), 0);
   assert.equal(snapEnvelope(0), 0);

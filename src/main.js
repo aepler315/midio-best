@@ -28,6 +28,7 @@ import {
   DEFAULT_STAGE_PRESET, resolveStagePreset, stageDims, isRetroPreset, isPalettePreset,
 } from './render/StagePresets.js';
 import { quantizeCanvas } from './render/PaletteQuantize.js';
+import { preloadTetonRange } from './render/TetonRange.js';
 import { emaFps, resolveFpsHudVisible } from './render/FpsMeter.js';
 import { LoadingShow } from './ui/LoadingShow.js';
 import { TitleBackdrop } from './ui/TitleBackdrop.js';
@@ -45,6 +46,7 @@ import { extractWatchFeatures, buildCustomWorld } from './world/WorldScore.js';
 import { DEFAULT_WORLD_ID, setCustomWorld } from './world/Worlds.js';
 import { fingerprintBuffer } from './audio/SongFingerprint.js';
 import { packBundle, unpackBundle } from './audio/AnalysisBundle.js';
+import { analyzeSongprint } from './audio/Songprint.js';
 import { getBundle, putBundle } from './audio/AnalysisCache.js';
 
 
@@ -248,6 +250,7 @@ if (calibrateBtnEl) {
 let muteTimelineSynth = false;
 let loadShow = null; // percussion loading show, created in bootAudio
 let loadGen = 0;     // a newer load cancels a stale audition gate's start
+let songprintLoad = null;
 
 // Retained so "Replay seed" can restart the same song without a page reload
 // (sim is fully seeded + autoplay-driven). `lastAudioBuffer` is only set on
@@ -794,6 +797,9 @@ function togglePause() {
 
 /** Back to the title/drop screen so a different song can be chosen. */
 function backToTitle() {
+  loadGen++;
+  songprintLoad?.abort();
+  loadShow?.stop();
   stopTimeline();
   completePanelEl.classList.add('hidden');
   hudEl.classList.add('hidden');
@@ -891,6 +897,7 @@ function startTimeline(timelineData, extra = {}) {
     sim = new Simulation(conductor, paramBus, {
       bpm: timelineData.bpm || 120,
       energyCurves: timelineData.energyCurves || null,
+      songprint: timelineData.songprint || null,
       // Logical stage always 1280×720 — canvas buffer may be 4K.
       canvasWidth: STAGE_W,
       canvasHeight: STAGE_H,
@@ -1285,32 +1292,42 @@ async function resolveLyricsForAudio(file, durationSec, vocalStem = null, { prom
 async function loadAudioFiles(files) {
   showProgress('Reading file…');
   worldSelectEl?.classList.add('hidden');
+  // A newer drop owns the loader and only its recording can direct the sky.
+  const myGen = ++loadGen;
+  songprintLoad?.abort();
   try {
     await bootAudio();
   } catch (err) {
+    if (myGen !== loadGen) return;
     showErrorBanner('Could not start audio: ' + (err?.message || err));
     progressEl.classList.add('hidden');
     loaderEl.classList.remove('hidden');
     return;
   }
-  // A second load started while this one is still analysing (another drop,
-  // a demo click, a MIDI drop) bumps loadGen -- that's the load the player
-  // actually wants now, so this one must bail before it commits rather than
-  // clobbering it. Analysis here is the longest of any load path (band
-  // separation + onset/tempo/pitch + an awaited lyrics prompt), so it's the
-  // one most likely to still be in flight when a second drop lands.
-  const myGen = ++loadGen;
+  preloadTetonRange();
   const decoded = [];
   for (const file of files) {
+    if (myGen !== loadGen) return;
     try {
       decoded.push({ name: file.name || 'stem', buffer: await audioEngine.decodeFile(await file.arrayBuffer()) });
     } catch (err) {
+      if (myGen !== loadGen) return;
       showErrorBanner(`Could not decode audio file "${file.name}": ` + err.message);
       return;
     }
   }
+  if (myGen !== loadGen) return;
   const isStemDrop = decoded.length > 1;
   const audioBuffer = isStemDrop ? sumToMixBuffer(decoded.map((d) => d.buffer)) : decoded[0].buffer;
+  const songprintJob = new AbortController();
+  songprintLoad = songprintJob;
+  let songprintPending = true;
+  // Analyze the same mix the listener will hear, alongside timeline analysis.
+  // This runs for cache hits too so offsets match this particular file.
+  const songprintPromise = analyzeSongprint(audioBuffer, { signal: songprintJob.signal }).catch((err) => {
+    if (!songprintJob.signal.aborted) console.warn('[songprint] weather is using mood analysis', err);
+    return null;
+  }).finally(() => { songprintPending = false; });
 
   // A dropped audio file has real work ahead of it (band separation, onset/
   // tempo detection, pitch tracing) with no timeline yet to drive the usual
@@ -1364,22 +1381,23 @@ async function loadAudioFiles(files) {
       // Fingerprinting must never be able to stop a song from playing.
       console.warn('[analysis] fingerprint/cache lookup failed', err);
     }
-    try {
-      if (!data) data = await audioToTimeline(audioBuffer, {
-        userStems: isStemDrop ? decoded : null,
-        // Everything previous sessions learned about how this player splits a
-        // kick from a hat, applied to a song they've never played.
-        groove,
-        onProgress: ({ phase, progress }) => {
-          if (phase === 'separate') loadShow?.setStage(`Separating into 7 frequency bands… ${Math.round(progress * 100)}%`, progress);
-          else if (phase === 'analyze') loadShow?.setStage('Detecting onsets, tempo, and downbeat…', 0.7);
-          else if (phase === 'pitch') loadShow?.setStage('Tracing melody, bass, and harmony…', 0.9);
-        },
-      });
-    } finally {
-      loadShow?.stop(loadShowSession);
-    }
-    const { identity: lyricIdentity, lyricSections, syncedLyrics } = await lyricsPromise;
+    if (myGen !== loadGen) return;
+    if (!data) data = await audioToTimeline(audioBuffer, {
+      userStems: isStemDrop ? decoded : null,
+      // Everything previous sessions learned about how this player splits a
+      // kick from a hat, applied to a song they've never played.
+      groove,
+      onProgress: ({ phase, progress }) => {
+        if (myGen !== loadGen) return;
+        if (phase === 'separate') loadShow?.setStage(`Separating into 7 frequency bands… ${Math.round(progress * 100)}%`, progress);
+        else if (phase === 'analyze') loadShow?.setStage('Detecting onsets, tempo, and downbeat…', 0.7);
+        else if (phase === 'pitch') loadShow?.setStage('Tracing melody, bass, and harmony…', 0.9);
+      },
+    });
+    if (myGen !== loadGen) return;
+    if (songprintPending) loadShow?.setStage('Reading Songprint for the world…', 0.95);
+    const [{ identity: lyricIdentity, lyricSections, syncedLyrics }, songprint] =
+      await Promise.all([lyricsPromise, songprintPromise]);
     // A newer load has since started -- let it win. Its own flow owns the
     // loader/audition/HUD visibility from here; this stale one touches none
     // of it.
@@ -1387,6 +1405,7 @@ async function loadAudioFiles(files) {
     data.lyricIdentity = lyricIdentity;
     data.lyricSections = lyricSections;
     data.syncedLyrics = syncedLyrics;
+    data.songprint = songprint;
     // Remember this analysis for next time. Stored after identity resolves so
     // the bundle carries the artist/title it was matched to. Not awaited: the
     // show must not wait on a disk write, and a failed one costs only a
@@ -1425,12 +1444,17 @@ async function loadAudioFiles(files) {
     fontRecommender?.clear(); // the recording is its own sound source
     offerWorldsThenStart(data, { playBuffer: audioBuffer });
   } catch (err) {
+    if (myGen !== loadGen) return;
     console.error('[audio load failed]', err);
     auditionPanelEl?.classList.add('hidden');
     lyricsRowEl?.classList.add('hidden');
     hudEl.classList.add('hidden');
     loaderEl.classList.remove('hidden');
     showErrorBanner('Could not load audio file: ' + (err?.message || err));
+  } finally {
+    loadShow?.stop(loadShowSession);
+    songprintJob.abort();
+    if (songprintLoad === songprintJob) songprintLoad = null;
   }
 }
 
@@ -1646,7 +1670,9 @@ function frame(tRaf) {
 
   try {
     while (acc >= STEP_MS) {
-      sim.step(STEP_MS, simTime + STEP_MS);
+      // A stalled frame can shed simulation steps. Sample Songprint from the
+      // recording's playhead so the sky still reaches the right passage.
+      sim.step(STEP_MS, simTime + STEP_MS, nowMs - acc + STEP_MS);
       simTime += STEP_MS;
       acc -= STEP_MS;
     }
@@ -1898,6 +1924,7 @@ function seekSong(ms) {
   // backward scrub would replay the music with every cue behind the new
   // position already spent (see CueDirector.seekTo).
   sim.cues?.seekTo(t);
+  sim.weather.seekTo();
   simTime = t;
   lastNowMs = t;
   acc = 0;

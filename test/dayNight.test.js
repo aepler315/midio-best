@@ -1,11 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { moonOrbit } from '../src/world/SkyWeather.js';
 import {
   cycleMs, dayNight, celestialYFracFor, horizonFade,
   celestialXFracFor, sunScreenFrac, cyclePhase01,
   CELESTIAL_RISE_XFRAC, CELESTIAL_SET_XFRAC,
   CELESTIAL_GAP, SUN_SET_PHASE, MOON_SET_PHASE,
 } from '../src/world/DayNight.js';
+
+test('Songprint shifts the moon above the horizon and leaves rise and set fixed', () => {
+  const baseline = moonOrbit(0.65, 0.5);
+  const weather = { songprintActive: true, moonX: 1, moonY: 1 };
+  const shifted = moonOrbit(0.65, 0.5, weather);
+  assert.ok(shifted.xFrac > baseline.xFrac + 0.035);
+  assert.ok(shifted.yFrac < baseline.yFrac - 0.015);
+  assert.deepEqual(moonOrbit(0, 0, weather), moonOrbit(0, 0));
+  assert.deepEqual(moonOrbit(0, 1, weather), moonOrbit(0, 1));
+  assert.equal(moonOrbit(1, 0.5, weather).yFrac, moonOrbit(1, 0.5).yFrac);
+  const quiet = moonOrbit(0.65, 0.5, weather, true);
+  assert.ok(quiet.xFrac > baseline.xFrac && quiet.xFrac < shifted.xFrac);
+  assert.ok(quiet.yFrac < baseline.yFrac && quiet.yFrac > shifted.yFrac);
+});
 
 // Each body's zenith is the midpoint of ITS OWN arc, which the gaps move off
 // the quarter marks. Derived rather than hard-coded, so the constants stay

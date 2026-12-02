@@ -1,12 +1,11 @@
 // Understory draw path. A dense forest floor where light filters through
 // a living canopy. God rays and dappled light replace haze. The parallax
 // layers are trunk columns and undergrowth, not ridges. Spores, pollen,
-// and fireflies instead of weather.
+// and fireflies are the forest's ambient particles.
 import { drawTiledStrip } from '../SilhouetteGenerator.js';
 import { CodaDirector } from '../../sim/CodaDirector.js';
 import { ensureContrast, styleDials } from '../../render/VisualStyle.js';
 import { groundGlowLights } from '../../render/LightField.js';
-import { celestialYFracFor, celestialXFracFor, horizonFade } from '../DayNight.js';
 
 const LAYER_RATIOS = { L2: 0.03, L3: 0.08, L4: 0.20, L5: 0.48 };
 const Y_OFF = { L2: 8, L3: 18, L4: 38, L5: 66 };
@@ -43,18 +42,9 @@ export function drawUnderstoryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, 
   if (phenomenaFull) mgr.meteors.draw(ctx, skyCanvas, mgr.reducedFlash);
   mgr._drawRingSystem(ctx, skyCanvas);
 
-  // The sun filters through the canopy — never directly visible, but its
-  // presence is felt through god rays and dappled light patches.
-  const sunAlt = Math.max(dn.sunAlt ?? 0.4, 0.35);
-  const celestialYFrac = celestialYFracFor(sunAlt);
-  const celestialXFrac = celestialXFracFor(dn.sunAz01 ?? 0.5);
-  // Veiled celestial: the canopy blocks direct view, so draw at reduced alpha.
-  if (mgr._drawCelestial) {
-    ctx.save();
-    ctx.globalAlpha = 0.3;
-    mgr._drawCelestial(ctx, skyCanvas, A, B, t, celestialYFrac, horizonFade(sunAlt) * 0.4, celestialXFrac);
-    ctx.restore();
-  }
+  const mandalaColor = mgr._rotated(mgr.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
+  mgr._drawFrameCelestial(ctx, skyCanvas, A, B, t);
+  mgr._drawSkyWeather(ctx, skyCanvas, 0.7, particleMul, mandalaColor);
   if (skyView) ctx.restore();
 
   // Canopy light shafts: diagonal beams of filtered sunlight. The heaviest
@@ -126,20 +116,21 @@ export function drawUnderstoryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, 
 
   // Particles: pollen, spores, fireflies.
   const openA = mgr.openingGain;
-  const mandalaColor = mgr._rotated(mgr.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
   const rimOn = mgr._perf ? mgr._perf.rimLightEnabled : true;
   const particleLights = rimOn
     ? [mgr.light, ...groundGlowLights(mgr.groundField ? mgr.groundField.activeGlowScreenLights(worldX, originX) : [], mandalaColor)].filter(Boolean)
     : null;
   ctx.save();
-  if (openA < 0.999) ctx.globalAlpha = openA;
+  ctx.globalAlpha *= openA * mgr._ambientWeatherAlpha(A);
   mgr.fields.get(from)?.draw(ctx, particleMul * 0.8, mandalaColor, unravel, particleLights);
   ctx.restore();
   if (to !== from && t > 0.02) {
-    ctx.save(); ctx.globalAlpha = t * openA;
+    ctx.save(); ctx.globalAlpha *= t * openA * mgr._ambientWeatherAlpha(B);
     mgr.fields.get(to)?.draw(ctx, particleMul * 0.8, mandalaColor, unravel, particleLights);
     ctx.restore();
   }
+
+  if (mgr._songprintActive()) mgr._drawWeatherParticles(ctx, particleMul, mandalaColor, particleLights);
 
   drawRange('L4');
   drawRange('L5');

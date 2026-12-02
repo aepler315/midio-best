@@ -4,8 +4,8 @@
 // drop snaps the whole rig onto Midio for a moment before fanning back out.
 // The classic cheap Canvas-2D fake-volumetric trick: a soft wide tapered
 // gradient triangle under a bright narrow one.
-import { clamp01, lerp, mulberry32 } from '../utils/math.js';
-import { capFlashAlpha } from '../ui/Accessibility.js';
+import { clamp, clamp01, lerp, mulberry32 } from '../utils/math.js';
+import { capFlashAlpha, flashCompositeOp } from '../ui/Accessibility.js';
 import { hexToRgb } from '../utils/color.js';
 
 const MAX_BEAMS = 5;
@@ -114,27 +114,30 @@ export class LightRig {
     this.targetY = targetY;
   }
 
-  draw(ctx, canvas, cx, cy, haloColor, particleMul, reducedFlash) {
+  draw(ctx, canvas, cx, cy, haloColor, particleMul, reducedFlash, { songAim = 0, visibility = 1 } = {}) {
+    if (visibility <= 0.01) return;
     const { r, g, b } = hexToRgb(haloColor);
     const rgb = `${r},${g},${b}`;
     const halfAngleBase = lerp(HALF_ANGLE_CALM, HALF_ANGLE_HOT, this.heat);
-    const sweepAmp = lerp(SWAY_AMP_RAD, SWEEP_AMP_HOT, this.heat);
+    const motion = reducedFlash ? 0.30 : 1;
+    const sweepAmp = lerp(SWAY_AMP_RAD, SWEEP_AMP_HOT, this.heat) * motion;
+    const baseTheta = BASE_THETA_RAD - 0.43 * motion * clamp(songAim, -1, 1);
     const targetTheta = Math.atan2(-(this.targetX - cx), this.targetY - cy);
     const drawnBeams = Math.max(1, Math.round(this.hotBeamCount * clamp01(particleMul)));
     const drawCore = particleMul >= 1;
     const len = canvas.height * BEAM_LEN_MUL;
 
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation = flashCompositeOp(reducedFlash);
     for (let i = 0; i < drawnBeams; i++) {
       const beam = this.beams[i];
       if (beam.presence <= 0.01) continue;
-      const fanTheta = beamAngle(BASE_THETA_RAD, beam.spreadOffset, sweepAmp, beam.ampMul, this.sweepPhase, beam.phaseOffset);
+      const fanTheta = beamAngle(baseTheta, beam.spreadOffset, sweepAmp, beam.ampMul, this.sweepPhase, beam.phaseOffset);
       const theta = lerp(fanTheta, targetTheta, this.snap);
       const halfAngle = halfAngleBase * (1 - SNAP_FOCUS * this.snap);
       const { tip, left, right } = beamTrianglePoints(cx, cy, theta, halfAngle, len);
 
-      const bodyAlpha = beamAlpha(ALPHA_BODY, beam.presence, this.budget, this.snap, reducedFlash);
+      const bodyAlpha = beamAlpha(ALPHA_BODY, beam.presence, this.budget, this.snap, reducedFlash) * visibility;
       const grad = ctx.createLinearGradient(tip.x, tip.y, (left.x + right.x) / 2, (left.y + right.y) / 2);
       grad.addColorStop(0, `rgba(${rgb},${bodyAlpha})`);
       grad.addColorStop(1, `rgba(${rgb},0)`);
@@ -142,7 +145,7 @@ export class LightRig {
       ctx.beginPath(); ctx.moveTo(tip.x, tip.y); ctx.lineTo(left.x, left.y); ctx.lineTo(right.x, right.y); ctx.closePath(); ctx.fill();
 
       if (drawCore) {
-        const coreAlpha = beamAlpha(ALPHA_CORE, beam.presence, this.budget, this.snap, reducedFlash);
+        const coreAlpha = beamAlpha(ALPHA_CORE, beam.presence, this.budget, this.snap, reducedFlash) * visibility;
         const { left: cl, right: cr } = beamTrianglePoints(cx, cy, theta, halfAngle * 0.35, len);
         const coreGrad = ctx.createLinearGradient(tip.x, tip.y, (cl.x + cr.x) / 2, (cl.y + cr.y) / 2);
         coreGrad.addColorStop(0, `rgba(${rgb},${coreAlpha})`);
