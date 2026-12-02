@@ -1,4 +1,4 @@
-// Upstream Songprint analysis: https://github.com/aepler315/songprint-neon/tree/be27f0ad2a698466411cfeb929d53a1b07e218bb/src
+// Upstream Songprint analysis: https://github.com/aepler315/songprint-neon/tree/b0c4051a66f0d2a9f83315483a1b8ff171455ef6/src
 // Midio adds the trim offset so the descriptor can follow the playback clock.
 // Audio -> descriptor.
 //
@@ -73,7 +73,7 @@ function mixdown(channels) {
 function dcBlock(input) {
   const out = new Float32Array(input.length);
   const a = Math.exp((-2 * Math.PI * 15) / RATE);
-  let xPrev = 0, yPrev = 0;
+  let xPrev = input[0] ?? 0, yPrev = 0;
   for (let i = 0; i < input.length; i++) {
     const x = input[i];
     const y = x - xPrev + a * yPrev;
