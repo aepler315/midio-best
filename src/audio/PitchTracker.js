@@ -8,8 +8,8 @@
 //   - a semitone spectrogram (energy per MIDI note 36..95, via FFT with the
 //     per-note energy taken as the max magnitude across that note's
 //     frequency band), from which melody pitches and a chromagram fall out;
-//   - time-domain autocorrelation for bass fundamentals (FFT bins are far
-//     too coarse below ~100 Hz to separate semitones);
+//   - normalized time-domain differences for bass fundamentals, where the
+//     FFT bins are too coarse to separate semitones;
 //   - tonality (tonic + major/minor balance) from the folded chroma, using
 //     the exact third-balance formula VibeDirector applies at runtime;
 //   - spectral brightness (log-frequency centroid) as a per-song feature.
@@ -143,10 +143,9 @@ export function chromaHistogram(features) {
 }
 
 /**
- * Melody pitch at a moment: argmax semitone (within [loMidi, hiMidi])
- * averaged over the ~120ms after the onset. Returns null when the range
- * holds essentially no energy (silence / percussion-only moment), so the
- * caller can keep its fallback.
+ * Melody pitch from the spectrum around an onset. Give a candidate credit
+ * for its harmonics when both the octave and the third harmonic are audible.
+ * Returns null when the requested range holds essentially no tonal energy.
  */
 export function melodyPitchAt(features, tMs, { loMidi = 52, hiMidi = SEMITONE_HI, spanMs = 120 } = {}) {
   const f0 = Math.max(0, Math.floor((tMs / 1000) * features.rate));
@@ -155,46 +154,75 @@ export function melodyPitchAt(features, tMs, { loMidi = 52, hiMidi = SEMITONE_HI
 
   const lo = Math.max(0, loMidi - SEMITONE_LO);
   const hi = Math.min(SEMITONE_COUNT - 1, hiMidi - SEMITONE_LO);
-  let bestIdx = -1, bestE = 0, totalE = 0;
-  for (let m = lo; m <= hi; m++) {
+  const energy = new Float64Array(SEMITONE_COUNT);
+  for (let m = lo; m < SEMITONE_COUNT; m++) {
     let e = 0;
     for (let f = f0; f <= f1; f++) e += features.frames[f][m];
-    totalE += e;
-    if (e > bestE) { bestE = e; bestIdx = m; }
+    energy[m] = e;
   }
-  if (bestIdx < 0 || bestE < 1e-6 || bestE < totalE * 0.04) return null;
+  let bestIdx = -1, bestScore = 0, total = 0;
+  for (let m = lo; m <= hi; m++) {
+    const fundamental = energy[m];
+    const overtones = Math.min(energy[m + 12] ?? 0, energy[m + 19] ?? 0);
+    const score = fundamental + Math.min(2 * fundamental, 0.75 * overtones);
+    total += fundamental;
+    if (score > bestScore) { bestScore = score; bestIdx = m; }
+  }
+  if (bestIdx < 0 || energy[bestIdx] < 1e-6 || energy[bestIdx] < total * 0.04) return null;
   return SEMITONE_LO + bestIdx;
 }
 
 /**
- * Bass fundamental at a moment via normalized time-domain autocorrelation
- * over a ~2048-sample window -- FFT semitone bands below ~100 Hz are wider
- * than a semitone, so the spectrogram can't resolve bass lines. Returns a
- * MIDI pitch clamped to [loMidi, hiMidi], or null when no periodicity
- * clears the confidence floor (silence, pure noise, a kick thump).
+ * Bass fundamental from a YIN-style normalized squared difference. Use a
+ * fixed overlap for every lag, with enough signal for at least two cycles.
+ * The first clear minimum picks one period over its higher multiples.
+ * Returns null when no periodic signal falls within the requested range.
  */
-export function estimateBassPitchAt(mono, sampleRate, tMs, { loMidi = 28, hiMidi = 52, winLen = 2048 } = {}) {
+export function estimateBassPitchAt(mono, sampleRate, tMs, {
+  loMidi = 28, hiMidi = 52, winLen = Math.round(sampleRate * 0.06),
+} = {}) {
   const start = Math.max(0, Math.round((tMs / 1000) * sampleRate));
-  if (start + winLen > mono.length) return null;
-
-  let r0 = 0;
-  for (let i = 0; i < winLen; i++) r0 += mono[start + i] * mono[start + i];
-  if (r0 < 1e-8) return null;
-
-  const lagMin = Math.max(2, Math.floor(sampleRate / midiToHz(hiMidi)));
-  const lagMax = Math.min(winLen - 1, Math.ceil(sampleRate / midiToHz(loMidi)));
-  let bestLag = 0, bestR = 0;
-  for (let lag = lagMin; lag <= lagMax; lag++) {
-    let r = 0;
-    for (let i = 0; i + lag < winLen; i++) r += mono[start + i] * mono[start + i + lag];
-    const norm = r / r0;
-    if (norm > bestR) { bestR = norm; bestLag = lag; }
+  // The adapter supplies a low-passed bass signal. Averaging adjacent
+  // samples here keeps the lag search inexpensive even on a 96 kHz mix.
+  const stride = Math.max(1, Math.floor(sampleRate / 12000));
+  const rate = sampleRate / stride;
+  const length = Math.floor(Math.min(winLen, mono.length - start) / stride);
+  const minLag = Math.max(2, Math.floor(rate / midiToHz(hiMidi + 0.5)));
+  const maxLag = Math.min(Math.floor((length - 1) / 2), Math.ceil(rate / midiToHz(loMidi - 0.5)));
+  if (maxLag < minLag) return null;
+  const samples = new Float32Array(length);
+  let sum = 0, sumSq = 0;
+  for (let i = 0; i < length; i++) {
+    let sample = 0;
+    for (let j = 0; j < stride; j++) sample += mono[start + i * stride + j];
+    sample /= stride;
+    samples[i] = sample;
+    sum += sample;
+    sumSq += sample * sample;
   }
-  if (bestR < 0.25 || bestLag === 0) return null;
+  if (sumSq - sum * sum / length < 1e-10 * length) return null;
 
-  const hz = sampleRate / bestLag;
-  const midi = Math.round(69 + 12 * Math.log2(hz / 440));
-  return clamp(midi, loMidi, hiMidi);
+  const overlap = length - maxLag - 1;
+  const difference = new Float64Array(maxLag + 2);
+  let cumulative = 0;
+  difference[0] = 1;
+  for (let lag = 1; lag <= maxLag + 1; lag++) {
+    let squareError = 0;
+    for (let i = 0; i < overlap; i++) {
+      const delta = samples[i] - samples[i + lag];
+      squareError += delta * delta;
+    }
+    cumulative += squareError;
+    difference[lag] = cumulative > 0 ? squareError * lag / cumulative : 1;
+  }
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    const prev = difference[lag - 1], current = difference[lag], next = difference[lag + 1];
+    if (current > 0.2 || current >= prev || current > next) continue;
+    const shift = 0.5 * (prev - next) / (prev - 2 * current + next);
+    const midi = Math.round(69 + 12 * Math.log2(rate / ((lag + shift) * 440)));
+    if (midi >= loMidi && midi <= hiMidi) return midi;
+  }
+  return null;
 }
 
 // Krumhansl-Kessler key profiles: how strongly each scale degree implies a

@@ -80,16 +80,14 @@ also looks its lyrics up (from LRCLIB) to *shape the visuals* — song
 structure and emotion feed the world's intensity; the words are never drawn
 on screen. If a song has no lyrics, or you'd just rather skip the search,
 there's a **"No lyrics" toggle** on the loader (and in the lyric prompt); it's
-remembered, and when it's on the whole fetch is skipped. **The audio
-analysis now reaches MIDI parity:** beyond onset/tempo detection, the
-pipeline runs real pitch tracking on the samples themselves — FFT peak
-tracking (leakage-safe, parabolic-refined) gives melody notes their true
-pitches, time-domain autocorrelation over the isolated bass stem recovers
-bass fundamentals, note durations are measured from each onset's actual
-sustain, and every bar's strongest chroma classes are emitted as PAD chord
-events. So the systems that listen to pitch — Midasus's pitch-mapped
-flight, Broshi's melody-height hops, the valence/tonic vibe reads, key-
-change waves — behave the same on an mp3 as on a .mid.
+remembered, and when it's on the whole fetch is skipped. **Audio analysis**
+splits a mixed recording into seven frequency bands. It measures energy
+across both stereo channels, tracks tempo and downbeats at fractional-frame
+precision, and uses harmonic evidence and bass periodicity to estimate
+pitch. Note durations follow the measured sustain, and each bar's strongest
+chroma classes drive the chord events. Timeline analysis runs in a browser
+worker, and a repeat play reuses the analyzed timeline with its meter and
+character assignments intact.
 
 **The casting (who dances what):** the trio are not generic dancers — each
 answers to an instrument, and the file itself decides the delegation.
@@ -103,8 +101,9 @@ file is cast spectrally (a note whose centroid rides far above its own
 fundamental is a lead, one that stays near it is clean); and dropping
 **several audio stems at once** (`bass.wav`, `piano.wav`, `lead.wav`…)
 casts by FILENAME, with each stem's live loudness deciding which stem owns
-each note. The track badge shows the verdicts; timelines with no casting
-information keep the old wiring, so nothing ever starves.
+each note. The filenames and activity are read on every upload, including
+when the mix is already cached. The track badge shows the cast. Timelines
+without casting information use the default character assignments.
 
 **Anticipatory choreography (the timing method):** character moves don't
 react to the beat — they *arrive* on it. Because the full note timeline

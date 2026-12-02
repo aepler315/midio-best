@@ -5,11 +5,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  fingerprintMono, fingerprintKey, bitErrorRate, bestAlignment, sameRecording,
+  fingerprintMono, fingerprintBuffer, fingerprintKey, analysisCacheKey, bitErrorRate, bestAlignment, sameRecording,
   bandEdges, toMono, resampleMono, MATCH_BER, FP_BITS, FP_RATE, FP_WINDOW,
 } from '../src/audio/SongFingerprint.js';
 
 const RATE = 44100;
+
+function audioBuffer(channels, sampleRate = RATE) {
+  return {
+    length: channels[0].length,
+    numberOfChannels: channels.length,
+    sampleRate,
+    getChannelData: (channel) => channels[channel],
+  };
+}
 
 /**
  * A deterministic pseudo-song.
@@ -206,4 +215,29 @@ test('the key is printable, prefixed, and length-sensitive', () => {
   const key = fingerprintKey(a.frames);
   assert.match(key, /^fp1_[0-9a-f]{24}$/);
   assert.notEqual(key, fingerprintKey(a.frames.subarray(0, a.frames.length - 1)));
+});
+
+test('acoustic key hashing retains its published encoding', () => {
+  assert.equal(fingerprintKey(Uint32Array.of(0, 0x12345678, 0xffffffff)), 'fp1_62c63b2ef6810c0f00000003');
+});
+
+test('local analysis cache keys match equal PCM in independent sample arrays', () => {
+  const left = Float32Array.of(1, 0.25, -0.5, 0, -1).subarray(1, 4);
+  const right = Float32Array.of(0.5, -0.25, -0.125);
+  const original = analysisCacheKey(audioBuffer([left, right]));
+  assert.equal(original, analysisCacheKey(audioBuffer([left.slice(), right.slice()])));
+  assert.notEqual(original, analysisCacheKey(audioBuffer([left, right], 48000)));
+  assert.notEqual(original, analysisCacheKey(audioBuffer([right, left])));
+});
+
+test('local analysis cache keys distinguish the side signal of the same mono mix', () => {
+  const mid = Float32Array.from({ length: RATE / 2 }, (_, i) => (i % 31 - 15) / 64);
+  const left = Float32Array.from(mid, (v, i) => v + (i % 3 - 1) / 32);
+  const right = Float32Array.from(mid, (v, i) => v - (i % 3 - 1) / 32);
+  const dualMono = audioBuffer([mid, mid.slice()]);
+  const stereo = audioBuffer([left, right]);
+  const acoustic = fingerprintBuffer(stereo);
+  assert.ok(acoustic.frames.length > 0);
+  assert.equal(acoustic.key, fingerprintBuffer(dualMono).key);
+  assert.notEqual(analysisCacheKey(stereo), analysisCacheKey(dualMono));
 });

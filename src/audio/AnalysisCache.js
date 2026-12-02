@@ -6,10 +6,8 @@
 // (so a large write janks the frame it happens on), string-only, and capped
 // around 5MB, which is a handful of songs.
 //
-// This is the local half of what a shared database would do. The lookup path
-// -- fingerprint the audio, ask for a bundle, fall back to analysing -- is
-// identical whether the answer comes from this store or one day from a
-// server, so the seam is already in the right place.
+// Local lookups use the exact decoded PCM key. The bundle also carries an
+// acoustic fingerprint for aligning recordings across different encodings.
 //
 // Eviction is least-recently-USED, not least-recently-added: the songs a
 // person replays are the ones worth keeping, and insertion order says nothing
@@ -76,7 +74,7 @@ function wrapOk(request) {
 }
 
 /**
- * Look up a bundle by fingerprint key.
+ * Look up a bundle by its local cache key.
  *
  * Touches `usedMs` on a hit, which is what makes eviction least-recently-used
  * rather than least-recently-stored.

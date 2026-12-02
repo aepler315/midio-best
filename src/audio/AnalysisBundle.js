@@ -31,14 +31,16 @@
 import { EnergyCurves } from './EnergyCurves.js';
 import { BANDS } from './bands.js';
 import { Role } from '../core/NoteEvent.js';
+import { Lane } from '../core/Casting.js';
 
 /** Bump when the shape changes incompatibly. `unpackBundle` refuses a
  *  version it does not know rather than misreading it, because a bundle
  *  silently decoded under the wrong layout produces a show that is subtly,
  *  inexplicably wrong instead of an error anyone can act on. */
-export const BUNDLE_VERSION = 1;
+export const BUNDLE_VERSION = 2;
 
 const ROLES = [Role.MELODY, Role.RHYTHM, Role.BASS, Role.PAD];
+const LANES = [null, Lane.MIDASUS, Lane.MIDIO, Lane.BROSHI];
 
 // --- base64 for typed arrays ----------------------------------------------
 // Neither btoa nor Buffer exists in both a browser and node, and this module
@@ -112,10 +114,11 @@ function quantize01(arr) {
 export function packBundle(data, { fingerprint, name = '', identity = null } = {}) {
   const curves = data.energyCurves;
   const timeline = data.timeline || [];
+  const bars = data.barGrid || [];
   const n = timeline.length;
   const tMs = new Float32Array(n), durMs = new Float32Array(n);
   const pitch = new Uint8Array(n), vel = new Uint8Array(n);
-  // Role, the kick flag and the source all fit in one byte with room spare.
+  // Two bits each for role and casting lane, plus the kick bit.
   const flags = new Uint8Array(n), channel = new Uint8Array(n), pan = new Int8Array(n);
   for (let i = 0; i < n; i++) {
     const e = timeline[i];
@@ -123,7 +126,8 @@ export function packBundle(data, { fingerprint, name = '', identity = null } = {
     pitch[i] = Math.max(0, Math.min(127, e.pitch | 0));
     vel[i] = Math.round(Math.max(0, Math.min(1, e.vel)) * 255);
     const roleIdx = Math.max(0, ROLES.indexOf(e.role));
-    flags[i] = roleIdx | (e.kick ? 0x80 : 0);
+    const laneIdx = Math.max(0, LANES.indexOf(e.lane));
+    flags[i] = roleIdx | (laneIdx << 2) | (e.kick ? 0x80 : 0);
     channel[i] = Math.max(0, Math.min(255, e.channel | 0));
     pan[i] = Math.round(Math.max(-1, Math.min(1, e.pan || 0)) * 127);
   }
@@ -145,7 +149,8 @@ export function packBundle(data, { fingerprint, name = '', identity = null } = {
     beatPeriodMs: data.beatPeriodMs || 0,
     confidence: data.confidence ?? 0,
     freeTime: !!data.freeTime,
-    barGrid: packF32((data.barGrid || []).map((b) => b.ms)),
+    barGrid: packF32(bars.map((b) => b.ms)),
+    barMeter: bytesToB64(Uint8Array.from(bars.flatMap((b) => [b.numerator || 4, b.denominator || 4]))),
     stems: data.stems || null,
     analysis: data.analysis || null,
     structure: data.structure
@@ -192,19 +197,22 @@ export function unpackBundle(bundle) {
   if (!bundle || bundle.v !== BUNDLE_VERSION) return null;
   try {
     const barMs = unpackF32(bundle.barGrid || '');
-    const barGrid = Array.from(barMs, (ms, index) => ({ ms, index }));
+    const barMeter = b64ToBytes(bundle.barMeter);
+    if (barMeter.length !== barMs.length * 2) return null;
+    const barGrid = Array.from(barMs, (ms, index) => ({
+      ms, index, tick: index * 4, numerator: barMeter[index * 2], denominator: barMeter[index * 2 + 1],
+    }));
 
     let energyCurves = null;
     if (bundle.curves) {
-      energyCurves = new EnergyCurves(1, bundle.curves.rateHz || 50);
-      energyCurves.n = bundle.curves.n;
-      energyCurves.bands = bundle.curves.bands.map((s) => {
-        const bytes = b64ToBytes(s);
-        const out = new Float32Array(bundle.curves.n);
-        for (let i = 0; i < out.length; i++) out[i] = (bytes[i] || 0) / 255;
-        return out;
-      });
-      energyCurves._calCache = new Map();
+      const { rateHz, n, bands } = bundle.curves;
+      if (!Number.isFinite(rateHz) || rateHz <= 0 || !Number.isInteger(n) || n < 2 ||
+          !Array.isArray(bands) || bands.length !== BANDS.length) return null;
+      const levels = bands.map(b64ToBytes);
+      if (levels.some((band) => band.length !== n)) return null;
+      energyCurves = new EnergyCurves(0, rateHz);
+      energyCurves.n = n;
+      energyCurves.bands = levels.map((band) => Float32Array.from(band, (level) => level / 255));
     }
 
     const nt = bundle.notes?.count || 0;
@@ -215,14 +223,15 @@ export function unpackBundle(bundle) {
     const flags = b64ToBytes(bundle.notes?.flags || '');
     const channel = b64ToBytes(bundle.notes?.channel || '');
     const panBytes = b64ToBytes(bundle.notes?.pan || '');
+    if ([tMs, durMs, pitch, vel, flags, channel, panBytes].some((column) => column.length !== nt)) return null;
     const timeline = new Array(nt);
     for (let i = 0; i < nt; i++) {
       const pan8 = panBytes[i] > 127 ? panBytes[i] - 256 : panBytes[i];
       timeline[i] = {
         tMs: tMs[i], durMs: durMs[i], pitch: pitch[i], vel: vel[i] / 255,
-        role: ROLES[flags[i] & 0x7f] || Role.MELODY,
+        role: ROLES[flags[i] & 0x03],
         kick: !!(flags[i] & 0x80),
-        src: 'audio', channel: channel[i], pan: (pan8 || 0) / 127, program: -1, lane: null,
+        src: 'audio', channel: channel[i], pan: pan8 / 127, program: -1, lane: LANES[(flags[i] >> 2) & 0x03],
       };
     }
 

@@ -2,7 +2,7 @@
 import { Conductor } from './core/Conductor.js';
 import { ParamBus } from './core/ParamBus.js';
 import { synthesizeEnergyCurves } from './core/EnergyCurvesSynth.js';
-import { audioToTimeline } from './audio/AudioAdapter.js';
+import { audioToTimeline, castAudioStems } from './audio/AudioAdapter.js';
 import { Simulation } from './sim/Simulation.js';
 import { createRenderer, resolveRendererMode } from './render/WebGLRenderer.js';
 import { AudioEngine } from './audio/AudioEngine.js';
@@ -44,7 +44,7 @@ import { isVocalStemName, vocalActivity, syllableOnsets, alignBlocks } from './l
 import { visualNow } from './core/ChoreoClock.js';
 import { extractWatchFeatures, buildCustomWorld } from './world/WorldScore.js';
 import { DEFAULT_WORLD_ID, setCustomWorld } from './world/Worlds.js';
-import { fingerprintBuffer } from './audio/SongFingerprint.js';
+import { analysisCacheKey, fingerprintBuffer } from './audio/SongFingerprint.js';
 import { packBundle, unpackBundle } from './audio/AnalysisBundle.js';
 import { analyzeSongprint } from './audio/Songprint.js';
 import { getBundle, putBundle } from './audio/AnalysisCache.js';
@@ -69,10 +69,11 @@ function showErrorBanner(message) {
   clearTimeout(errorBannerTimer);
   errorBannerTimer = setTimeout(() => errorBannerEl.classList.add('hidden'), 9000);
 }
-errorBannerCloseEl?.addEventListener('click', () => {
+function hideErrorBanner() {
   clearTimeout(errorBannerTimer);
   errorBannerEl?.classList.add('hidden');
-});
+}
+errorBannerCloseEl?.addEventListener('click', hideErrorBanner);
 
 // Any failure that escapes every local try/catch still reaches the player
 // as a plain-language banner instead of vanishing into the console --
@@ -250,7 +251,7 @@ if (calibrateBtnEl) {
 let muteTimelineSynth = false;
 let loadShow = null; // percussion loading show, created in bootAudio
 let loadGen = 0;     // a newer load cancels a stale audition gate's start
-let songprintLoad = null;
+let audioAnalysisLoad = null;
 
 // Retained so "Replay seed" can restart the same song without a page reload
 // (sim is fully seeded + autoplay-driven). `lastAudioBuffer` is only set on
@@ -798,11 +799,13 @@ function togglePause() {
 /** Back to the title/drop screen so a different song can be chosen. */
 function backToTitle() {
   loadGen++;
-  songprintLoad?.abort();
+  audioAnalysisLoad?.abort();
   loadShow?.stop();
   stopTimeline();
   completePanelEl.classList.add('hidden');
   hudEl.classList.add('hidden');
+  auditionPanelEl?.classList.add('hidden');
+  lyricsRowEl?.classList.add('hidden');
   worldSelectEl?.classList.add('hidden');
   pendingWorldStart = null;
   progressEl.classList.add('hidden');
@@ -1045,6 +1048,15 @@ function startTimeline(timelineData, extra = {}) {
 function showProgress(text) {
   progressEl.textContent = text;
   progressEl.classList.remove('hidden');
+}
+
+function showAudioLoadError(message) {
+  showErrorBanner(message);
+  auditionPanelEl?.classList.add('hidden');
+  lyricsRowEl?.classList.add('hidden');
+  progressEl.classList.add('hidden');
+  hudEl.classList.toggle('hidden', !running);
+  loaderEl.classList.toggle('hidden', running);
 }
 
 async function loadAudioFile(file) {
@@ -1290,18 +1302,17 @@ async function resolveLyricsForAudio(file, durationSec, vocalStem = null, { prom
  *  stems of one song -- summed into a mix for analysis/playback, with each
  *  file's NAME casting its notes to a character (see Casting.js). */
 async function loadAudioFiles(files) {
+  hideErrorBanner();
   showProgress('Reading file…');
   worldSelectEl?.classList.add('hidden');
-  // A newer drop owns the loader and only its recording can direct the sky.
+  // A newer drop owns the loader and cancels analysis for the old recording.
   const myGen = ++loadGen;
-  songprintLoad?.abort();
+  audioAnalysisLoad?.abort();
   try {
     await bootAudio();
   } catch (err) {
     if (myGen !== loadGen) return;
-    showErrorBanner('Could not start audio: ' + (err?.message || err));
-    progressEl.classList.add('hidden');
-    loaderEl.classList.remove('hidden');
+    showAudioLoadError('Could not start audio: ' + (err?.message || err));
     return;
   }
   preloadTetonRange();
@@ -1312,20 +1323,27 @@ async function loadAudioFiles(files) {
       decoded.push({ name: file.name || 'stem', buffer: await audioEngine.decodeFile(await file.arrayBuffer()) });
     } catch (err) {
       if (myGen !== loadGen) return;
-      showErrorBanner(`Could not decode audio file "${file.name}": ` + err.message);
+      showAudioLoadError(`Could not decode audio file "${file.name}": ` + err.message);
       return;
     }
   }
   if (myGen !== loadGen) return;
   const isStemDrop = decoded.length > 1;
-  const audioBuffer = isStemDrop ? sumToMixBuffer(decoded.map((d) => d.buffer)) : decoded[0].buffer;
-  const songprintJob = new AbortController();
-  songprintLoad = songprintJob;
+  let audioBuffer;
+  try {
+    audioBuffer = isStemDrop ? sumToMixBuffer(decoded.map((d) => d.buffer)) : decoded[0].buffer;
+  } catch (err) {
+    showAudioLoadError('Could not mix the audio files: ' + (err?.message || err));
+    return;
+  }
+  const analysisJob = new AbortController();
+  audioAnalysisLoad = analysisJob;
+  const { signal } = analysisJob;
   let songprintPending = true;
   // Analyze the same mix the listener will hear, alongside timeline analysis.
   // This runs for cache hits too so offsets match this particular file.
-  const songprintPromise = analyzeSongprint(audioBuffer, { signal: songprintJob.signal }).catch((err) => {
-    if (!songprintJob.signal.aborted) console.warn('[songprint] weather is using mood analysis', err);
+  const songprintPromise = analyzeSongprint(audioBuffer, { signal }).catch((err) => {
+    if (!signal.aborted) console.warn('[songprint] weather is using mood analysis', err);
     return null;
   }).finally(() => { songprintPending = false; });
 
@@ -1360,36 +1378,34 @@ async function loadAudioFiles(files) {
     const lyricsPromise = lyricsDisabled
       ? Promise.resolve({ identity: null, lyricSections: null, syncedLyrics: null })
       : resolveLyricsForAudio(files[0], audioBuffer.duration, vocalStem, { prompt: false });
-    // Has this exact recording been analysed before? The fingerprint names
-    // it by what it SOUNDS like, so the same master as mp3 and as flac hit
-    // the same entry -- a file hash could never do that. A hit skips tens of
-    // seconds of separation, onset and pitch work.
+    // Cache the mix timeline by decoded PCM. For stem uploads, cast
+    // the current files separately because names and activity can change even
+    // when the mix is identical.
+    let cacheKey = null;
     let fingerprint = null;
     let data = null;
     try {
-      loadShow?.setStage('Recognising the recording…', 0.05);
-      fingerprint = fingerprintBuffer(audioBuffer);
-      const cached = await getBundle(fingerprint.key);
-      if (cached) {
-        data = unpackBundle(cached);
-        // An unreadable bundle (older layout, truncated, hand-edited) is not
-        // an error worth surfacing: unpackBundle returns null and we analyse
-        // from scratch, which is slow but always correct.
-        if (data) console.info('[analysis] restored from cache:', fingerprint.key);
+      loadShow?.setStage('Checking for saved analysis…', 0.05);
+      cacheKey = analysisCacheKey(audioBuffer);
+      const cached = unpackBundle(await getBundle(cacheKey));
+      if (cached?.energyCurves) {
+        data = cached;
+        console.info('[analysis] restored from cache:', cacheKey);
+      } else if (!signal.aborted) {
+        fingerprint = fingerprintBuffer(audioBuffer);
       }
     } catch (err) {
-      // Fingerprinting must never be able to stop a song from playing.
-      console.warn('[analysis] fingerprint/cache lookup failed', err);
+      console.warn('[analysis] cache lookup failed', err);
     }
     if (myGen !== loadGen) return;
     if (!data) data = await audioToTimeline(audioBuffer, {
-      userStems: isStemDrop ? decoded : null,
+      signal,
       // Everything previous sessions learned about how this player splits a
       // kick from a hat, applied to a song they've never played.
       groove,
       onProgress: ({ phase, progress }) => {
         if (myGen !== loadGen) return;
-        if (phase === 'separate') loadShow?.setStage(`Separating into 7 frequency bands… ${Math.round(progress * 100)}%`, progress);
+        if (phase === 'separate') loadShow?.setStage(`Separating into 7 frequency bands… ${Math.round(progress * 100)}%`, 0.05 + 0.65 * progress);
         else if (phase === 'analyze') loadShow?.setStage('Detecting onsets, tempo, and downbeat…', 0.7);
         else if (phase === 'pitch') loadShow?.setStage('Tracing melody, bass, and harmony…', 0.9);
       },
@@ -1402,22 +1418,24 @@ async function loadAudioFiles(files) {
     // loader/audition/HUD visibility from here; this stale one touches none
     // of it.
     if (myGen !== loadGen) return;
-    data.lyricIdentity = lyricIdentity;
-    data.lyricSections = lyricSections;
-    data.syncedLyrics = syncedLyrics;
-    data.songprint = songprint;
     // Remember this analysis for next time. Stored after identity resolves so
     // the bundle carries the artist/title it was matched to. Not awaited: the
     // show must not wait on a disk write, and a failed one costs only a
     // re-analysis later. Lyrics are deliberately NOT in the bundle -- they
     // are fetched per play and the preference can change between plays.
-    if (fingerprint && !data.fromBundle) {
+    if (cacheKey && fingerprint && !data.fromBundle) {
+      const mixAnalysis = data;
       Promise.resolve()
-        .then(() => putBundle(fingerprint.key, packBundle(data, {
+        .then(() => putBundle(cacheKey, packBundle(mixAnalysis, {
           fingerprint, name: files[0].name || '', identity: lyricIdentity,
         })))
         .catch((err) => console.warn('[analysis] could not cache bundle', err));
     }
+    if (isStemDrop) data = castAudioStems(data, decoded);
+    data.lyricIdentity = lyricIdentity;
+    data.lyricSections = lyricSections;
+    data.syncedLyrics = syncedLyrics;
+    data.songprint = songprint;
     if (auditionHeadingEl) auditionHeadingEl.textContent = 'PULLING THE RECORDING APART';
     auditionPanelEl?.classList.add('hidden');
     lyricsRowEl?.classList.add('hidden');
@@ -1446,15 +1464,11 @@ async function loadAudioFiles(files) {
   } catch (err) {
     if (myGen !== loadGen) return;
     console.error('[audio load failed]', err);
-    auditionPanelEl?.classList.add('hidden');
-    lyricsRowEl?.classList.add('hidden');
-    hudEl.classList.add('hidden');
-    loaderEl.classList.remove('hidden');
-    showErrorBanner('Could not load audio file: ' + (err?.message || err));
+    showAudioLoadError('Could not load audio file: ' + (err?.message || err));
   } finally {
     loadShow?.stop(loadShowSession);
-    songprintJob.abort();
-    if (songprintLoad === songprintJob) songprintLoad = null;
+    analysisJob.abort();
+    if (audioAnalysisLoad === analysisJob) audioAnalysisLoad = null;
   }
 }
 

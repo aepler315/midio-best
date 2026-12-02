@@ -3,7 +3,7 @@
 // MIDI adapter does, so the two inputs are indistinguishable downstream.
 //
 // The parity pass: melody/bass events carry REAL pitches (FFT peak
-// tracking + bass autocorrelation, see PitchTracker.js) and real sustain
+// tracking + bass periodicity, see PitchTracker.js) and real sustain
 // lengths, and sustained harmony is emitted as per-bar PAD chord events --
 // so every pitch consumer (Midasus's vertical dance, Broshi's hop heights,
 // VibeDirector's valence/tonic, KeyDirector's key changes, the biome
@@ -41,6 +41,25 @@ export function mixToMono(audioBuffer) {
     mono[i] = s / chans.length;
   }
   return mono;
+}
+
+/** Use a real channel when the mono sum would erase most of the signal. */
+function analysisMono(buffer, copy = false) {
+  const mono = mixToMono(buffer);
+  if (buffer.numberOfChannels === 1) return copy ? mono.slice() : mono;
+  const stride = Math.max(1, Math.floor(mono.length / 100000));
+  let mixedPower = 0;
+  for (let i = 0; i < mono.length; i += stride) mixedPower += mono[i] ** 2;
+  let loudest = null;
+  let maxPower = 0;
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const channel = buffer.getChannelData(c);
+    let power = 0;
+    for (let i = 0; i < channel.length; i += stride) power += channel[i] ** 2;
+    if (power > maxPower) { maxPower = power; loudest = channel; }
+  }
+  if (mixedPower >= maxPower / 16) return mono;
+  return copy ? loudest.slice() : loudest;
 }
 
 /** Stereo width 0..1 from L/R decorrelation (0 = mono, 1 = fully decorrelated). */
@@ -89,6 +108,20 @@ export function activityEnvelope(mono, sampleRate, rate = 86) {
   return env;
 }
 
+/** Apply the current upload's casting without changing the cached mix analysis. */
+export function castAudioStems(data, userStems) {
+  if (!userStems || userStems.length < 2) return data;
+  const rate = data.energyCurves.rateHz;
+  const voters = userStems.map(({ name, buffer }) => ({
+    name,
+    lane: laneForStemName(name),
+    env: activityEnvelope(analysisMono(buffer), buffer.sampleRate, rate),
+  }));
+  const timeline = data.timeline.map((event) => ({ ...event }));
+  delegateByStemActivity(timeline, voters, rate);
+  return { ...data, timeline, stems: voters.map(({ name, lane }) => ({ name, lane })) };
+}
+
 /**
  * @param {AudioBuffer} audioBuffer  the full mix (when the user dropped
  *   separate stems, main.js sums them into one buffer first -- the mix is
@@ -98,22 +131,89 @@ export function activityEnvelope(mono, sampleRate, rate = 86) {
  *   FILENAMES cast the characters (Casting.laneForStemName) and their
  *   per-moment loudness decides which stem owns each melodic/bass note.
  */
-export async function audioToTimeline(audioBuffer, { onProgress = null, userStems = null, groove = null } = {}) {
+export async function audioToTimeline(audioBuffer, { onProgress = null, userStems = null, groove = null, signal } = {}) {
+  signal?.throwIfAborted();
   // Stream the 7 bands one at a time rather than holding all of them fully
   // decoded at once (~565MB for a 4-minute 44.1kHz song, held simultaneously
   // by the old separateStems+computeBandEnvelopes pairing) -- everything
   // past this point needs only each band's compact envelope, not the raw
   // audio. The one exception is the BASS band, whose actual samples feed
-  // estimateBassPitchAt's autocorrelation later; that one buffer's mono
+  // estimateBassPitchAt's period search later; that one buffer's mono
   // mixdown is kept, every other band's buffer is released as soon as its
   // envelope is extracted.
-  let rate, numFrames, bassMono = null;
+  const { length, sampleRate } = audioBuffer;
+  const { numFrames, rate } = envelopeFrameCount(length, sampleRate);
+  let bassMono = null;
   const raw = new Array(BANDS.length);
   await separateStemsSequential(audioBuffer, (i, buf) => {
-    if (numFrames === undefined) ({ numFrames, rate } = envelopeFrameCount(buf.length, buf.sampleRate));
     raw[i] = bandEnvelope(buf, numFrames);
-    if (i === 1) bassMono = mixToMono(buf); // the BASS band: 60-250 Hz, already isolated
-  }, (p) => onProgress?.({ phase: 'separate', progress: p }));
+    if (i === 1) bassMono = analysisMono(buf, true);
+  }, (progress) => onProgress?.({ phase: 'separate', progress }), { signal, phaseCoherent: false });
+  signal?.throwIfAborted();
+
+  const prepared = {
+    raw, rate, sampleRate, bassMono, mono: analysisMono(audioBuffer, true),
+    durationMs: length / sampleRate * 1000, width: stereoWidth(audioBuffer),
+  };
+
+  let worker = null;
+  if (typeof Worker === 'function' && (!groove || typeof groove.toJSON === 'function')) {
+    try { worker = new Worker(new URL('./timeline-worker.js', import.meta.url), { type: 'module' }); }
+    catch { /* Module workers can be blocked by the host. */ }
+  }
+  const data = worker
+    ? await analyzeInWorker(worker, prepared, groove, onProgress, signal)
+    : analyzePreparedAudio(prepared, groove, onProgress);
+  signal?.throwIfAborted();
+  const result = castAudioStems(data, userStems);
+  onProgress?.({ phase: 'done', progress: 1 });
+  return result;
+}
+
+function analyzeInWorker(worker, prepared, groove, onProgress, signal) {
+  return new Promise((resolve, reject) => {
+    let started = false;
+    const cleanup = () => {
+      signal?.removeEventListener('abort', abort);
+      worker.terminate();
+    };
+    const fail = (error) => { cleanup(); reject(error); };
+    const abort = () => fail(signal.reason);
+    const handleWorkerFailure = (error) => {
+      if (started || signal?.aborted) { fail(error); return; }
+      // The worker never accepted the PCM, so local analysis can still use it.
+      cleanup();
+      try { resolve(analyzePreparedAudio(prepared, groove, onProgress)); }
+      catch (err) { reject(err); }
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    worker.onmessage = ({ data: { ready, result, progress, error } }) => {
+      try {
+        if (ready) {
+          const { mono, bassMono, raw } = prepared;
+          const owned = [mono, bassMono, ...raw];
+          worker.postMessage({ prepared, groove: groove?.toJSON() }, owned.map((array) => array.buffer));
+          started = true;
+          return;
+        }
+        if (progress) { onProgress?.(progress); return; }
+        if (error) { fail(new Error(error)); return; }
+        // Structured clone preserves the curve data but drops class methods.
+        Object.setPrototypeOf(result.energyCurves, EnergyCurves.prototype);
+        cleanup();
+        resolve(result);
+      } catch (err) { handleWorkerFailure(err); }
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      handleWorkerFailure(new Error(event.message || 'Audio analysis worker failed'));
+    };
+    worker.onmessageerror = () => handleWorkerFailure(new Error('Could not read the audio analysis'));
+  });
+}
+
+/** Convert compact band envelopes and owned PCM into the playback timeline. */
+export function analyzePreparedAudio({ raw, rate, sampleRate, bassMono, mono, durationMs, width }, groove, onProgress) {
   onProgress?.({ phase: 'analyze', progress: 0 });
 
   const normBands = normalizeBands(raw, rate);
@@ -123,11 +223,10 @@ export async function audioToTimeline(audioBuffer, { onProgress = null, userStem
   const tempo = estimateTempo(O, rate, kickFrames);
 
   // Real pitch analysis on the actual samples: FFT peak tracking over the
-  // full mix for melody/harmony, autocorrelation over the bass stem (FFT
+  // full mix for melody/harmony, period search over the bass band (FFT
   // bins are far too coarse below ~100 Hz to separate semitones).
   onProgress?.({ phase: 'pitch', progress: 0 });
-  const mono = mixToMono(audioBuffer);
-  const pitchFeatures = computePitchFeatures(mono, audioBuffer.sampleRate);
+  const pitchFeatures = computePitchFeatures(mono, sampleRate);
 
   const melodyLane = extractPseudoLane(normBands, rate, {
     bandIndices: [2, 3, 4], pitchLo: 60, pitchHi: 96, role: Role.MELODY, onsetThreshold: 1,
@@ -158,14 +257,12 @@ export async function audioToTimeline(audioBuffer, { onProgress = null, userStem
     }));
   }
   for (const n of bassLane) {
-    const tracked = estimateBassPitchAt(bassMono, audioBuffer.sampleRate, n.tMs);
+    const tracked = estimateBassPitchAt(bassMono, sampleRate, n.tMs);
     timeline.push(makeNoteEvent({
       tMs: n.tMs, durMs: estimateSustainMs(bassMix, rate, n.frame), pitch: tracked ?? n.pitch,
       vel: n.vel, role: Role.BASS, src: 'audio', channel: 1, lane: Lane.BROSHI,
     }));
   }
-
-  const durationMs = (raw[0].length / rate) * 1000;
 
   // tempo.firstBarMs is already the first downbeat at/after t=0 (spec §1.2.5).
   // Walked with each window's own locally re-estimated period (tempo.curve)
@@ -183,20 +280,6 @@ export async function audioToTimeline(audioBuffer, { onProgress = null, userStem
   // material a MIDI pad track would carry. Feeds VibeDirector's tonality
   // window, the composer strip, and the fingerprint's role mix. Free-time
   // audio chords on a fixed 2s pseudo-bar instead.
-  // Stem-vote casting: filenames name the lanes, live loudness assigns the
-  // notes. Runs after the single-file heuristic above so any note no stem
-  // is audibly playing keeps its spectral verdict as the fallback.
-  let stemsSummary = null;
-  if (userStems && userStems.length > 1) {
-    const voters = userStems.map(({ name, buffer }) => ({
-      name,
-      lane: laneForStemName(name),
-      env: activityEnvelope(mixToMono(buffer), buffer.sampleRate, rate),
-    }));
-    delegateByStemActivity(timeline, voters, rate);
-    stemsSummary = voters.map(({ name, lane }) => ({ name, lane }));
-  }
-
   const chordWindows = [];
   if (barGrid.length > 0) {
     for (let i = 0; i < barGrid.length; i++) {
@@ -249,7 +332,7 @@ export async function audioToTimeline(audioBuffer, { onProgress = null, userStem
     tonalConfidence: tonality.confidence,
     brightness: meanBrightness(pitchFeatures),
     dynamicRange: dynamicRange(raw),
-    stereoWidth: stereoWidth(audioBuffer),
+    stereoWidth: width,
   };
 
   // Song structure (StructureAnalyzer): a beat-synchronous chroma+timbre
@@ -271,11 +354,9 @@ export async function audioToTimeline(audioBuffer, { onProgress = null, userStem
     maxCuts: sectionCutBudget(durationMs),
   });
 
-  onProgress?.({ phase: 'done', progress: 1 });
-
   return {
     timeline, barGrid, durationMs,
     bpm: tempo.bpm, beatPeriodMs: tempo.beatPeriodMs, confidence: tempo.confidence, freeTime: tempo.freeTime,
-    energyCurves, analysis, structure, stems: stemsSummary,
+    energyCurves, analysis, structure, stems: null,
   };
 }

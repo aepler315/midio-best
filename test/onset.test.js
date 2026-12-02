@@ -1,11 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  detectRhythmOnsets, estimateTempo, extractPseudoLane, estimateSustainMs, mixBandEnvelopes,
-  globalBandReferences, normalizeBands, estimateTempoCurve, buildDriftAwareBarGrid,
+  bandEnvelope, envelopeFrameCount, detectRhythmOnsets, estimateTempo, extractPseudoLane,
+  estimateSustainMs, mixBandEnvelopes, globalBandReferences, normalizeBands, estimateTempoCurve,
+  buildDriftAwareBarGrid,
 } from '../src/audio/OnsetDetector.js';
 import { Role } from '../src/core/NoteEvent.js';
 import { clamp } from '../src/utils/math.js';
+
+test('band envelopes preserve energy in opposing stereo channels', () => {
+  const left = new Float32Array(1024).fill(0.5);
+  const right = new Float32Array(1024).fill(-0.5);
+  const audio = { length: left.length, numberOfChannels: 2, getChannelData: i => [left, right][i] };
+  assert.equal(bandEnvelope(audio, 1)[0], 0.5);
+});
+
+test('band envelopes cover the recording tail and retain the level of short clips', () => {
+  const tail = new Float32Array(1025);
+  tail[1024] = 1;
+  const audio = { length: tail.length, numberOfChannels: 1, getChannelData: () => tail };
+  const levels = bandEnvelope(audio, envelopeFrameCount(audio.length, 44100).numFrames);
+  assert.equal(levels.length, 2);
+  assert.ok(levels[1] > 0.04);
+
+  const short = { length: 64, numberOfChannels: 1, getChannelData: () => new Float32Array(64).fill(0.5) };
+  assert.equal(bandEnvelope(short, 1)[0], 0.5);
+});
 
 function silentBands(n) {
   return Array.from({ length: 7 }, () => new Float32Array(n));
@@ -61,6 +81,58 @@ test('estimateTempo reports low confidence / freeTime on pure noise', () => {
   const O = Float32Array.from({ length: n }, () => rand());
   const tempo = estimateTempo(O, rate, []);
   assert.ok(tempo.confidence < 0.6); // noise shouldn't produce a strongly confident periodicity
+});
+
+function roundedBeatEnvelope(rate, bpm, durationSec) {
+  const O = new Float32Array(rate * durationSec);
+  const kickFrames = [];
+  const period = rate * 60 / bpm;
+  const phase = 10;
+  for (let beat = 0; phase + beat * period < O.length - 1; beat++) {
+    const frame = Math.round(phase + beat * period);
+    const downbeat = beat % 4 === 0;
+    O[frame] = downbeat ? 1 : 0.55;
+    if (downbeat) kickFrames.push(frame);
+  }
+  return { O, kickFrames, phaseMs: phase * 1000 / rate };
+}
+
+test('estimateTempo follows the full pulse when kicks only mark accented downbeats', () => {
+  const rate = 86, bpm = 134.2;
+  const { O, kickFrames } = roundedBeatEnvelope(rate, bpm, 180);
+  const tempo = estimateTempo(O, rate, kickFrames);
+  assert.ok(Math.abs(tempo.bpm - bpm) < 0.3, `expected ${bpm} BPM, got ${tempo.bpm}`);
+  assert.equal(tempo.freeTime, false);
+  assert.equal(tempo.beatsPerBar, 4);
+});
+
+test('estimateTempo aligns noninteger-frame beats without accumulating bar drift', () => {
+  const rate = 86, bpm = 180.2, durationSec = 180;
+  const { O, kickFrames, phaseMs } = roundedBeatEnvelope(rate, bpm, durationSec);
+  const tempo = estimateTempo(O, rate, kickFrames);
+  assert.ok(Math.abs(tempo.bpm - bpm) < 0.3, `expected ${bpm} BPM, got ${tempo.bpm}`);
+  assert.equal(tempo.beatsPerBar, 4);
+  assert.ok(Math.abs(tempo.firstBarMs - phaseMs) < 20, `first bar was ${tempo.firstBarMs} ms`);
+  const grid = buildDriftAwareBarGrid(tempo.firstBarMs, durationSec * 1000, tempo.beatsPerBar, rate, tempo.curve, tempo.tau);
+  const bar = 120;
+  const expectedMs = phaseMs + bar * 4 * 60000 / bpm;
+  assert.ok(grid.length > bar, 'bar grid should cover the recording');
+  assert.ok(Math.abs(grid[bar].ms - expectedMs) < 50, `bar ${bar} was ${grid[bar].ms} ms, expected ${expectedMs} ms`);
+});
+
+test('estimateTempo can hear a pulse near 200 BPM on a 48 kHz recording', () => {
+  const rate = 48000 / 512, bpm = 199.6;
+  const { O, kickFrames } = roundedBeatEnvelope(rate, bpm, 180);
+  const tempo = estimateTempo(O, rate, kickFrames);
+  assert.ok(Math.abs(tempo.bpm - bpm) < 0.3, `expected ${bpm} BPM, got ${tempo.bpm}`);
+});
+
+test('estimateTempo keeps a slower pulse through a quieter eighth-note pattern', () => {
+  const rate = 44100 / 512, bpm = 60;
+  const { O, kickFrames } = roundedBeatEnvelope(rate, bpm, 180);
+  for (let frame = 10 + rate / 2; frame < O.length - 1; frame += rate) O[Math.round(frame)] = 0.15;
+  const tempo = estimateTempo(O, rate, kickFrames);
+  assert.ok(Math.abs(tempo.bpm - bpm) < 0.3, `expected ${bpm} BPM, got ${tempo.bpm}`);
 });
 
 test('extractPseudoLane emits MELODY notes from a varying MID band', () => {

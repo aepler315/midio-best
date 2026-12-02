@@ -13,7 +13,8 @@ const MEDIAN_HALF_WINDOW = 43; // ~+-0.5s at ~86 frames/s
 const MIN_ONSET_GAP_MS = 60;
 const LOCAL_MAX_WINDOW_MS = 30;
 
-/** RMS envelope of one band-limited AudioBuffer, mixed down to mono first.
+/** RMS envelope of one band-limited AudioBuffer, averaging channel power.
+ *  Squaring before mixing preserves energy in out-of-phase stereo sources.
  *  Pulled out of computeBandEnvelopes so a caller processing stems one at a
  *  time (see AudioAdapter's streaming path) can compute each band's envelope
  *  and let the full-length buffer be released before rendering the next,
@@ -25,14 +26,13 @@ export function bandEnvelope(buf, numFrames) {
   const env = new Float32Array(numFrames);
   for (let n = 0; n < numFrames; n++) {
     const start = n * HOP;
+    const end = Math.min(start + WIN, buf.length);
+    if (end <= start) break;
     let sum = 0;
-    for (let k = 0; k < WIN; k++) {
-      let s = 0;
-      for (let c = 0; c < chans.length; c++) s += chans[c][start + k] || 0;
-      s /= chans.length;
-      sum += s * s;
+    for (const channel of chans) {
+      for (let k = start; k < end; k++) sum += channel[k] * channel[k];
     }
-    env[n] = Math.sqrt(sum / WIN);
+    env[n] = Math.sqrt(sum / ((end - start) * chans.length));
   }
   return env;
 }
@@ -42,11 +42,10 @@ export function bandEnvelope(buf, numFrames) {
  *  must agree on, whether computed all at once or streamed one band at a
  *  time. */
 export function envelopeFrameCount(length, sampleRate) {
-  return { numFrames: Math.max(1, Math.floor((length - WIN) / HOP) + 1), rate: sampleRate / HOP };
+  return { numFrames: Math.max(1, Math.ceil((length - WIN) / HOP) + 1), rate: sampleRate / HOP };
 }
 
-/** Per-band RMS envelope at ~86 frames/s (44.1kHz/512) for every stem at
- *  once. Mixes each down to mono first. */
+/** Per-band RMS envelope at ~86 frames/s (44.1kHz/512) for every stem at once. */
 export function computeBandEnvelopes(stemBuffers) {
   const sampleRate = stemBuffers[0].sampleRate;
   const { numFrames, rate } = envelopeFrameCount(stemBuffers[0].length, sampleRate);
@@ -281,12 +280,84 @@ function correlationAt(Obar, r0, tau) {
   return r / r0;
 }
 
+function correlationPeak(signal, energy, nearLag, radius) {
+  const from = Math.max(1, Math.round(nearLag) - radius);
+  const to = Math.min(signal.length - 1, Math.round(nearLag) + radius);
+  let lag = nearLag, center = -1;
+  for (let i = from; i <= to; i++) {
+    const value = correlationAt(signal, energy, i);
+    if (value > center) { center = value; lag = i; }
+  }
+  if (center <= 0) return { lag, score: center };
+  const left = Math.max(0, correlationAt(signal, energy, lag - 1));
+  const right = Math.max(0, correlationAt(signal, energy, lag + 1));
+  return { lag: lag + (right - left) / (left + center + right), score: center + 0.5 * (left + right) };
+}
+
+/** Rounded event times split each correlation peak between adjacent bins.
+ *  Use their centroid, then use recurring peaks farther apart to average
+ *  out the remaining rounding error in the base period. */
+function refineBeatLag(signal, energy, integerLag) {
+  const first = correlationPeak(signal, energy, integerLag, 0);
+  if (first.score < 0.2) return { ...first, lag: integerLag };
+  let lagSum = first.lag * first.score, weight = first.score;
+  for (let beats = 2; beats <= 4; beats++) {
+    const peak = correlationPeak(signal, energy, integerLag * beats, Math.ceil(beats / 2));
+    if (peak.score < first.score * 0.65) continue;
+    lagSum += peak.score * peak.lag;
+    weight += peak.score * beats;
+  }
+  return { lag: lagSum / weight, score: first.score };
+}
+
+function strongestBeatPhase(O, kickFrames, tau, start, end) {
+  const bins = Math.max(1, Math.round(tau));
+  const histogram = new Float64Array(bins);
+  const add = (frame, weight) => {
+    const bin = ((frame % tau) * bins) / tau;
+    const lo = Math.floor(bin);
+    const fraction = bin - lo;
+    histogram[lo % bins] += weight * (1 - fraction);
+    histogram[(lo + 1) % bins] += weight * fraction;
+  };
+  for (let i = start; i < end; i++) add(i, O[i]);
+  for (const kick of kickFrames) if (kick >= start && kick < end) add(kick, O[kick]);
+  let best = 0;
+  for (let i = 1; i < bins; i++) if (histogram[i] > histogram[best]) best = i;
+  const left = histogram[(best + bins - 1) % bins], right = histogram[(best + 1) % bins];
+  const sum = left + histogram[best] + right;
+  const phase = sum > 0 ? (best + (right - left) / sum) * tau / bins : 0;
+  if (Math.abs(phase) < 0.5 || tau - phase < 0.5) return 0;
+  return (phase + tau) % tau;
+}
+
+/** A clear pulse on both halves of a slower candidate is evidence for the
+ *  faster tempo, even when kicks only land on one half. */
+function pairedPulseStrength(O, kickFrames, tau, rate) {
+  const end = Math.min(O.length, Math.round(20 * rate));
+  const phase = strongestBeatPhase(O, kickFrames, tau, 0, end);
+  const radius = Math.max(1, Math.round(0.025 * rate));
+  const strength = [0, 0], counts = [0, 0];
+  for (let beat = 0; phase + beat * tau < end; beat++) {
+    const center = Math.round(phase + beat * tau);
+    let peak = 0;
+    for (let i = Math.max(0, center - radius); i < Math.min(end, center + radius + 1); i++) {
+      peak = Math.max(peak, O[i]);
+    }
+    strength[beat % 2] += peak;
+    counts[beat % 2]++;
+  }
+  if (Math.min(...counts) < 4) return 0;
+  const even = strength[0] / counts[0], odd = strength[1] / counts[1];
+  return Math.min(even, odd) / Math.max(1e-9, even, odd);
+}
+
 /** BPM autocorrelation + harmonic disambiguation + phase/downbeat alignment (spec §1.2.5). */
 export function estimateTempo(O, rate, kickFrames) {
   const n = O.length;
   let mean = 0;
   for (let i = 0; i < n; i++) mean += O[i];
-  mean /= n;
+  mean /= Math.max(1, n);
   const Obar = new Float32Array(n);
   for (let i = 0; i < n; i++) Obar[i] = O[i] - mean;
 
@@ -295,11 +366,16 @@ export function estimateTempo(O, rate, kickFrames) {
   r0 = Math.max(r0, 1e-9);
 
   const tauMin = Math.max(1, Math.round(rate * 60 / 200));
-  const tauMax = Math.max(tauMin + 1, Math.round(rate * 60 / 60));
+  const tauMax = Math.max(tauMin, Math.round(rate));
 
-  let bestTau = tauMin, bestScore = -Infinity;
+  const correlations = new Float64Array(tauMax - tauMin + 3);
+  for (let tau = tauMin - 1; tau <= tauMax + 1; tau++) {
+    correlations[tau - tauMin + 1] = correlationAt(Obar, r0, tau);
+  }
+  let bestTau = clamp(Math.round(rate / 2), tauMin, tauMax), bestScore = 0;
   for (let tau = tauMin; tau <= tauMax; tau++) {
-    const rHat = correlationAt(Obar, r0, tau);
+    const i = tau - tauMin + 1;
+    const rHat = correlations[i] + 0.5 * (Math.max(0, correlations[i - 1]) + Math.max(0, correlations[i + 1]));
     const bpm = (60 * rate) / tau;
     const logRatio = Math.log2(bpm / 120);
     const prior = Math.exp(-(logRatio * logRatio) / (2 * 0.7 * 0.7));
@@ -307,43 +383,69 @@ export function estimateTempo(O, rate, kickFrames) {
     if (score > bestScore) { bestScore = score; bestTau = tau; }
   }
 
-  // Harmonic disambiguation: trust the kicks over tau*/2 (double-time ghost) or 2*tau*.
-  const candidates = [bestTau, Math.round(bestTau / 2), bestTau * 2].filter((t) => t >= 1 && t < n);
-  let tauFinal = bestTau, bestExplain = -1;
-  for (const tau of candidates) {
-    const explain = kickGridExplainScore(kickFrames, tau, rate);
-    if (explain > bestExplain) { bestExplain = explain; tauFinal = tau; }
+  // A faster grid needs a substantial pulse on both halves of the slower
+  // one. A strong and consistently alternating pulse suggests subdivisions
+  // when the slower candidate is better supported by the autocorrelation.
+  const primary = refineBeatLag(Obar, r0, bestTau);
+  let chosen = primary;
+  if (primary.score >= 0.25) {
+    const half = Math.round(primary.lag / 2);
+    const twice = Math.round(primary.lag * 2);
+    if (half >= tauMin) {
+      const faster = refineBeatLag(Obar, r0, half);
+      if (faster.score >= Math.max(0.25, 0.65 * primary.score) &&
+          pairedPulseStrength(O, kickFrames, faster.lag, rate) >= 0.6) {
+        chosen = faster;
+      }
+    }
+    if (chosen === primary && twice <= tauMax) {
+      const slower = refineBeatLag(Obar, r0, twice);
+      if (slower.score >= 1.15 * primary.score && pairedPulseStrength(O, kickFrames, primary.lag, rate) < 0.4) {
+        chosen = slower;
+      }
+    }
   }
 
-  const rHatFinal = correlationAt(Obar, r0, tauFinal);
+  const tauFinal = clamp(chosen.lag, rate * 60 / 200, rate);
+  const rHatFinal = chosen.score;
   const beatPeriodMs = (tauFinal / rate) * 1000;
   const bpm = 60000 / beatPeriodMs;
 
-  // Phase alignment: comb-filter search with KICK frames weighted x2.
-  const weighted = Float32Array.from(O);
-  for (const kf of kickFrames) if (kf < weighted.length) weighted[kf] *= 2;
-  let phiStar = 0, phiScore = -Infinity;
-  for (let phi = 0; phi < tauFinal; phi++) {
-    let s = 0;
-    for (let k = phi; k < n; k += tauFinal) s += weighted[k];
-    if (s > phiScore) { phiScore = s; phiStar = phi; }
-  }
+  // A local period keeps tempo changes farther into the song from smearing
+  // the opening phase. Skip past a silent or unmetered intro if needed.
+  const curve = estimateTempoCurve(O, rate, tauFinal);
+  const phaseIndex = Math.max(0, curve.findIndex((seg) => seg.confidence >= 0.25));
+  const phaseStart = curve[phaseIndex].startFrame;
+  const phaseEnd = curve[phaseIndex + 1]?.startFrame ?? n;
+  const phaseTau = curve[phaseIndex].confidence >= 0.25 ? curve[phaseIndex].tau : tauFinal;
+  const phiStar = strongestBeatPhase(O, kickFrames, phaseTau, phaseStart, phaseEnd);
 
   // Downbeat: for a candidate beats/bar count, pick which beat-phase holds
   // the most kick energy PER PHASE ON AVERAGE (not summed) -- summed would
   // systematically favor whichever candidate happens to sample fewer, larger
   // groups over the same span, which has nothing to do with where the actual
   // downbeat falls.
-  const kickOnly = new Float32Array(n);
-  for (const kf of kickFrames) if (kf < n) kickOnly[kf] = O[kf];
+  const firstBeat = Math.max(0, Math.ceil((phaseStart - phiStar) / phaseTau));
+  const lastBeat = Math.max(firstBeat, Math.ceil((phaseEnd - phiStar) / phaseTau));
+  const kickByBeat = new Float32Array(lastBeat - firstBeat);
+  const tolerance = Math.max(1, Math.min(phaseTau * 0.15, 0.045 * rate));
+  for (const kf of kickFrames) {
+    if (kf < phaseStart || kf >= phaseEnd) continue;
+    const offset = (kf - phiStar) / phaseTau;
+    const beat = Math.round(offset);
+    if (beat >= firstBeat && beat < lastBeat && Math.abs(offset - beat) * phaseTau <= tolerance) {
+      kickByBeat[beat - firstBeat] = Math.max(kickByBeat[beat - firstBeat], O[kf]);
+    }
+  }
   const pickDownbeat = (beatsPerBar) => {
+    const sums = new Float64Array(beatsPerBar), counts = new Uint32Array(beatsPerBar);
+    for (let beat = firstBeat; beat < lastBeat; beat++) {
+      sums[beat % beatsPerBar] += kickByBeat[beat - firstBeat];
+      counts[beat % beatsPerBar]++;
+    }
     let mStar = 0, mScore = -Infinity;
     for (let m = 0; m < beatsPerBar; m++) {
-      let s = 0, count = 0;
-      for (let j = 0; phiStar + (m + beatsPerBar * j) * tauFinal < n; j++, count++) {
-        s += kickOnly[phiStar + (m + beatsPerBar * j) * tauFinal];
-      }
-      const mean = count > 0 ? s / count : 0;
+      const mean = counts[m] > 0 ? sums[m] / counts[m] : 0;
       if (mean > mScore) { mScore = mean; mStar = m; }
     }
     return { mStar, mScore };
@@ -367,15 +469,7 @@ export function estimateTempo(O, rate, kickFrames) {
     if (meter3.mScore > meter4.mScore * METER_MARGIN) { beatsPerBar = 3; mStar = meter3.mStar; }
   }
 
-  // phiStar in [0,tauFinal) and mStar in [0,beatsPerBar) => downbeatFrame in
-  // [0, beatsPerBar*tauFinal), i.e. exactly the first downbeat at or after t=0.
-  const downbeatFrame = phiStar + mStar * tauFinal;
-
-  // Local tempo curve for drift tracking (see estimateTempoCurve): a single
-  // beatPeriodMs extrapolated across the whole song accumulates error
-  // linearly with duration, which real (non-quantized) performances --
-  // especially anything not tracked to a click -- routinely drift past.
-  const curve = estimateTempoCurve(O, rate, tauFinal);
+  const downbeatFrame = phiStar + mStar * phaseTau;
 
   return {
     bpm,
@@ -406,7 +500,7 @@ export function estimateTempo(O, rate, kickFrames) {
  */
 export function estimateTempoCurve(O, rate, globalTau, { windowSec = 20, driftTolerance = 0.12 } = {}) {
   const n = O.length;
-  const windowFrames = Math.max(globalTau * 8, Math.round(windowSec * rate));
+  const windowFrames = Math.max(Math.ceil(globalTau * 8), Math.round(windowSec * rate));
   const tauLo = Math.max(1, Math.round(globalTau * (1 - driftTolerance)));
   const tauHi = Math.max(tauLo + 1, Math.round(globalTau * (1 + driftTolerance)));
   const segments = [];
@@ -421,12 +515,18 @@ export function estimateTempoCurve(O, rate, globalTau, { windowSec = 20, driftTo
     let r0 = 0;
     for (let i = 0; i < bar.length; i++) r0 += bar[i] * bar[i];
     r0 = Math.max(r0, 1e-9);
-    let bestTau = globalTau, bestScore = -Infinity;
+    let bestTau = Math.round(globalTau), bestScore = -Infinity;
+    let left = correlationAt(bar, r0, tauLo - 1);
+    let center = correlationAt(bar, r0, tauLo);
     for (let tau = tauLo; tau <= tauHi && tau < bar.length; tau++) {
-      const score = correlationAt(bar, r0, tau);
+      const right = correlationAt(bar, r0, tau + 1);
+      const score = center + 0.5 * (Math.max(0, left) + Math.max(0, right));
       if (score > bestScore) { bestScore = score; bestTau = tau; }
+      left = center;
+      center = right;
     }
-    segments.push({ startFrame: start, tau: bestTau, confidence: clamp(bestScore, 0, 1) });
+    const peak = refineBeatLag(bar, r0, bestTau);
+    segments.push({ startFrame: start, tau: peak.score >= 0.2 ? peak.lag : globalTau, confidence: clamp(peak.score, 0, 1) });
   }
   return segments.length ? segments : [{ startFrame: 0, tau: globalTau, confidence: 0 }];
 }
@@ -456,26 +556,6 @@ export function buildDriftAwareBarGrid(firstBarMs, durationMs, beatsPerBar, rate
     bar++;
   }
   return barGrid;
-}
-
-function kickGridExplainScore(kickFrames, tau, rate) {
-  if (kickFrames.length === 0 || tau < 1) return 0;
-  const toleranceMs = 45;
-  const toleranceFrames = (toleranceMs / 1000) * rate;
-  const binWidth = Math.max(1, Math.round(tau / 20));
-  const hist = new Map();
-  for (const kf of kickFrames) {
-    const bin = Math.round((kf % tau) / binWidth) * binWidth;
-    hist.set(bin, (hist.get(bin) || 0) + 1);
-  }
-  let bestBin = 0, bestCount = 0;
-  for (const [bin, count] of hist) if (count > bestCount) { bestCount = count; bestBin = bin; }
-  let explained = 0;
-  for (const kf of kickFrames) {
-    const residual = Math.min(((kf - bestBin) % tau + tau) % tau, ((bestBin - kf) % tau + tau) % tau);
-    if (residual <= toleranceFrames) explained++;
-  }
-  return explained / kickFrames.length;
 }
 
 /** The mean of a subset of band envelopes -- shared by extractPseudoLane's
