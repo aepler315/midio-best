@@ -1,75 +1,159 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  drawLodgepoleSpur, drawTetonGround, drawTetonMassif, drawTetonMidrange,
-  preloadTetonRange, tetonLayout, tetonMassifForSong,
+  drawLakeReflection, drawLodgepoleSpur, drawTetonGround, drawTetonMassif, drawTetonMidrange,
+  preloadTetonRange, tetonLayout,
 } from '../src/render/TetonRange.js';
 
 const stage = { width: 1280, height: 720 };
 
-test('a long camera pan keeps the whole stage covered and preserves photographic proportions', () => {
-  const first = tetonLayout(stage, 625, 0);
-  const later = tetonLayout(stage, 625, 1000);
-  assert.ok(later.mountainX < first.mountainX);
-  assert.ok(first.midX - later.midX > first.mountainX - later.mountainX);
-  assert.ok(later.treeScroll - first.treeScroll > first.midX - later.midX);
-  for (const distance of [-1e8, 0, 4800, 1e8]) {
-    const p = tetonLayout(stage, 625, distance);
-    assert.ok(p.mountainX <= 0 && p.mountainX + p.mountainW >= stage.width);
-    assert.ok(p.midX <= 0 && p.midX + p.midW >= stage.width);
-    assert.equal(p.mountainW / p.mountainH, 3);
-    assert.equal(p.midW / p.midH, 3);
-    assert.equal(p.treeW / p.treeH, 3);
-    const forestCrest = p.treeY + 0.50 * p.treeH;
-    const midCrest = p.midY + 0.54 * p.midH;
-    assert.ok(midCrest > p.mountainY + p.mountainH * 0.2 && midCrest < forestCrest);
-    assert.ok(forestCrest > p.mountainY + p.mountainH * 0.12 && forestCrest < p.lakeY);
-    assert.ok(p.lakeY < 625);
+test('visible alpine tiles continue across long trips in both directions', () => {
+  const profile = { seed: 1098451, phase: 0.4, silhouette: 0.7, relief: 0.6, cadence: 0.5 };
+  const first = tetonLayout(stage, 625, 0, 0, profile);
+  const last = tetonLayout(stage, 625, 1e8, 0, profile);
+  const before = tetonLayout(stage, 625, -1e8, 0, profile);
+  for (const key of ['massif', 'midrange', 'woodland']) {
+    for (const stageLayout of [first, last, before]) {
+      const tiles = stageLayout[key].tiles;
+      assert.ok(tiles.length > 0 && tiles.length <= 4);
+      assert.ok(tiles[0].x <= 0);
+      assert.ok(tiles.at(-1).x + tiles.at(-1).width >= stage.width);
+      for (let i = 1; i < tiles.length; i++) {
+        assert.ok(Math.abs(tiles[i].x - tiles[i - 1].x - tiles[i - 1].width) < 1e-6);
+      }
+    }
+    assert.ok(last[key].tiles[0].index > first[key].tiles[0].index + 100);
+    assert.ok(before[key].tiles[0].index < first[key].tiles[0].index - 100);
   }
+  assert.ok(last.woodland.scroll > last.midrange.scroll && last.midrange.scroll > last.massif.scroll);
 });
 
-test('the selected panorama is cached, resists musical jitter, and responds to moonlight', () => {
+test('Songprint keeps a skyline reproducible and varies nearby tiles without jitter', () => {
+  const profile = { seed: 1098451, phase: 0.4, silhouette: 0.7, relief: 0.6, cadence: 0.5 };
+  const at = (worldX, terrain = profile) => tetonLayout(stage, 625, worldX, 0, terrain).massif;
+  const near = at(92000);
+  assert.deepEqual(near, at(92000));
+  assert.notDeepEqual(near, at(92000, { ...profile, seed: 1088 }));
+  for (const tile of near.tiles) {
+    const next = at(92001).tiles.find(({ index }) => index === tile.index);
+    assert.ok(next);
+    assert.equal(next.variant, tile.variant);
+    assert.equal(next.width, tile.width);
+    assert.ok(next.x < tile.x && tile.x - next.x < 0.2);
+  }
+  const variants = new Set();
+  for (let x = 0; x < 400_000; x += 10_000) {
+    for (const tile of at(x).tiles) variants.add(tile.variant);
+  }
+  assert.ok(variants.size >= 3);
+});
+
+test('the foreground hills sit between the massif and the lake', () => {
+  const first = tetonLayout(stage, 625, 0);
+  const later = tetonLayout(stage, 625, 1000);
+  const movement = key => later[key].scroll - first[key].scroll;
+  assert.ok(movement('massif') > 0);
+  assert.ok(movement('woodland') > movement('midrange') && movement('midrange') > movement('massif'));
+  const [wood] = first.woodland.tiles;
+  const [mid] = first.midrange.tiles;
+  const [massif] = first.massif.tiles;
+  const forestCrest = wood.y + 0.50 * wood.height;
+  const midCrest = mid.y + 0.54 * mid.height;
+  assert.ok(massif.y + massif.height * 0.2 < midCrest && midCrest < forestCrest);
+  assert.ok(forestCrest < first.lakeY && first.lakeY < 625);
+});
+
+test('the reflected southeast skyline uses the same adjacent tiles and responds to moonlight', t => {
   const requested = [];
   const exposure = [];
+  const previousImage = globalThis.Image;
+  const previousDocument = globalThis.document;
+  t.after(() => {
+    globalThis.Image = previousImage;
+    globalThis.document = previousDocument;
+  });
   globalThis.Image = class {
     complete = true;
-    naturalWidth = 2172;
-    naturalHeight = 724;
+    naturalWidth = 192;
+    naturalHeight = 64;
     set src(value) {
       this.filename = value.split('/').pop();
       requested.push(this.filename);
     }
   };
-  globalThis.document = { createElement: () => ({ getContext: () => ({ drawImage() {}, fillRect() {} }) }) };
+  const makePixels = (width, height) => ({ data: new Uint8ClampedArray(width * height * 4) });
+  globalThis.document = { createElement() {
+    const canvas = {};
+    canvas.getContext = () => ({
+      drawImage(source) { canvas.source = source; canvas.filename = source.filename; },
+      fillRect() {},
+      getImageData(x, y, width, height) {
+        const pixels = makePixels(width, height);
+        for (let r = Math.floor(height * 0.54); r < height; r++) {
+          for (let c = 0; c < width; c++) {
+            const i = (r * width + c) * 4;
+            pixels.data[i] = c;
+            pixels.data[i + 3] = 255;
+          }
+        }
+        return pixels;
+      },
+      createImageData: makePixels,
+      putImageData(pixels) { canvas.pixels = pixels.data; },
+    });
+    return canvas;
+  } };
+  const alpha = [];
   const ctx = {
     globalAlpha: 1,
-    save() {}, restore() {}, translate() {}, scale() {},
+    save() { alpha.push(this.globalAlpha); }, restore() { this.globalAlpha = alpha.pop(); }, translate() {}, scale() {},
     drawImage(...args) { exposure.push({ args, alpha: this.globalAlpha }); },
   };
-  const seed = 3861359950;
-  assert.equal(tetonMassifForSong(seed), 'teton-massif.webp');
-  assert.equal(tetonMassifForSong(seed + 1), 'teton-north.webp');
-  preloadTetonRange(seed);
-  preloadTetonRange(seed);
+  preloadTetonRange();
+  preloadTetonRange();
   const alpinePlates = ['teton-massif.webp', 'teton-midrange.webp', 'lodgepole-foothills.webp', 'teton-ground.webp'];
   assert.deepEqual(requested, alpinePlates);
-  const layout = tetonLayout(stage, 625, 3840, 0);
-  assert.ok(Math.abs(layout.mountainY - tetonLayout(stage, 625, 3840, 1).mountainY) < 3);
-  drawTetonMassif(ctx, layout, seed, 0);
-  const day = exposure.at(-1).alpha;
-  ctx.globalAlpha = 1;
-  drawTetonMassif(ctx, layout, seed, 1);
-  assert.ok(exposure.at(-1).alpha > day);
-  assert.equal(exposure.length, 4);
-  assert.ok(exposure.every(call => call.args.length === 5), 'whole panorama blits');
-  drawLodgepoleSpur(ctx, stage.width, layout);
-  assert.ok(exposure.length <= 6, 'at most two woodland plates cover the stage');
-  preloadTetonRange(seed + 1);
-  assert.deepEqual(requested, [...alpinePlates, 'teton-north.webp']);
+  const layout = tetonLayout(stage, 625, 0, 0);
+  assert.ok(layout.massif.tiles.length > 1);
+  const displaced = tetonLayout(stage, 625, 0, 1);
+  assert.ok(Math.abs(layout.massif.tiles[0].y - displaced.massif.tiles[0].y) < 3);
+  drawTetonMassif(ctx, layout, 0);
+  const dayShade = exposure.at(-1).alpha;
+  exposure.length = 0;
+  drawTetonMassif(ctx, layout, 1);
+  assert.ok(exposure.at(-1).alpha > dayShade);
+  const shades = exposure.filter(call => call.alpha < 1);
+  const terrainTiles = exposure.filter(call => call.alpha === 1);
+  assert.ok(terrainTiles.every(({ args }) => args.length === 5));
+  const [neighbor, hero] = terrainTiles.map(({ args }) => args[0]);
+  assert.equal(neighbor.height, hero.height);
+  for (let y = 0; y < hero.height; y++) {
+    const seam = (image, x) => image.pixels.slice((y * image.width + x) * 4, (y * image.width + x + 1) * 4);
+    assert.deepEqual(seam(neighbor, neighbor.width - 1), seam(hero, 0));
+  }
+  const crest = u => {
+    const x = Math.round(u * (hero.width - 1));
+    for (let y = 0; y < hero.height; y++) {
+      if (hero.pixels[(y * hero.width + x) * 4 + 3] >= 128) return y;
+    }
+    return hero.height;
+  };
+  assert.ok(crest(0.385) + 8 < crest(0.20), 'Grand rises above Middle Teton');
+  assert.ok(crest(0.477) + 2 < crest(0.54), 'Owen rises before the Teewinot saddle');
+  assert.ok(crest(0.60) + 2 < crest(0.54), 'Teewinot rises on the other side of the saddle');
+
+  exposure.length = 0;
+  drawLakeReflection(ctx, layout, 1);
+  assert.deepEqual(exposure.map(call => call.args), shades.map(call => call.args));
+
+  exposure.length = 0;
+  drawLodgepoleSpur(ctx, layout);
+  assert.equal(exposure.length, layout.woodland.tiles.length);
 
   exposure.length = 0;
   drawTetonMidrange(ctx, layout, 1);
-  assert.ok(exposure.some(({ args }) => args[0].filename === 'teton-midrange.webp'));
+  assert.equal(exposure.length, 2 * layout.midrange.tiles.length);
+  assert.equal(exposure[0].args[2], layout.midrange.tiles[0].y);
 
   exposure.length = 0;
   const ridgePath = {};

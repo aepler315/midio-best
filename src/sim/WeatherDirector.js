@@ -1,9 +1,8 @@
-// Music-reactive weather: a global sky layer decoupled from biome (unlike
-// each BiomeProfile's own particle signature, this reads the song's mood and
-// intensity directly, so it shows up in ANY biome). Pure logic -- BiomeManager
-// owns the actual ParticleFields and the wind coupling; this only decides
-// which kind is falling and how hard.
+// Song-wide weather, independent of any biome's local particle signature.
+// Prerecorded audio uses the Songprint timeline. Live audio and sources with
+// no print use the original mood and energy rules.
 import { clamp01 } from '../utils/math.js';
+import { createSongprintWeather, sampleSongprintWeather } from './SongprintWeather.js';
 
 export const KINDS = Object.freeze(['rain', 'snow', 'petals', 'embers', 'sunshine', 'fog', 'wind']);
 
@@ -89,14 +88,37 @@ export class WeatherDirector {
     this.rainAccum01 = 0;    // slow reservoir: rises under sustained rain, gates rain-flood
     this._nextEvalMs = 0;
     this._pendingKind = null; // queued kind, held while the current one fades to 0
+    this._cueUntilMs = -Infinity;
+    this._songprint = null;
+    this._songprintSample = {};
+    this._songprintActive = false;
   }
 
-  /** Only one kind is ever live at a time -- {kind, intensity}. */
+  /** Only one particle kind is live at a time, alongside the rest of the sky. */
   get state() {
     return {
+      ...(this._songprintActive ? this._songprintSample : {}),
+      songprintActive: this._songprintActive,
       kind: this.kind, intensity: this.intensity, severity: this.severity, groundCover: this.groundCover,
       dryness01: this.dryness01, rainAccum01: this.rainAccum01,
     };
+  }
+
+  setSongprint(descriptor) {
+    this._songprint = createSongprintWeather(descriptor);
+    this._songprintActive = false;
+  }
+
+  /** Drop transient precipitation history when playback jumps to a new time.
+   *  The next update samples the same sky as ordinary playback at that time. */
+  seekTo() {
+    if (!this._songprint) return;
+    this._pendingKind = null;
+    this._cueUntilMs = -Infinity;
+    this._nextEvalMs = 0;
+    this.groundCover = 0;
+    this.dryness01 = 0.3;
+    this.rainAccum01 = 0;
   }
 
   /** Conductor-cued weather (ConductorTrack.js). Queues the kind through the
@@ -109,6 +131,7 @@ export class WeatherDirector {
     if (!KINDS.includes(kind) || kind === this.kind) return false;
     this._pendingKind = kind;
     this._nextEvalMs = nowMs + KIND_REEVAL_MS;
+    this._cueUntilMs = this._nextEvalMs;
     return true;
   }
 
@@ -137,8 +160,29 @@ export class WeatherDirector {
     }
   }
 
-  update(nowMs, dtSec, { valence = 0, epic = 0, calm = 0, energySlow = 0, surge = 0, unravel = 0 } = {}) {
-    if (nowMs >= this._nextEvalMs) {
+  update(nowMs, dtSec, {
+    valence = 0, epic = 0, calm = 0, energySlow = 0, surge = 0, unravel = 0, songSec = nowMs / 1000,
+  } = {}) {
+    const gain = 1 - clamp01(unravel);
+    this._songprintActive = !!this._songprint && Number.isFinite(songSec);
+    if (this._songprintActive) {
+      const sample = this._songprintSample;
+      sampleSongprintWeather(this._songprint, songSec, gain, sample);
+      if (nowMs >= this._cueUntilMs) {
+        if (this._cueUntilMs > -Infinity && sample.kind !== this.kind && this.intensity > 0.01) {
+          this._pendingKind = sample.kind; // let the cued front fade out before the print takes over
+        } else {
+          this._cueUntilMs = -Infinity;
+          this._pendingKind = null;
+          this.kind = sample.kind;
+          this.intensity = sample.intensity;
+          this.severity = sample.severity;
+          this._stepCover(dtSec);
+          this._stepReservoirs(dtSec);
+          return;
+        }
+      }
+    } else if (nowMs >= this._nextEvalMs) {
       this._nextEvalMs = nowMs + KIND_REEVAL_MS;
       const next = kindForMood(valence, epic, this.kind);
       if (next !== this.kind && !this._pendingKind) this._pendingKind = next;
@@ -162,7 +206,7 @@ export class WeatherDirector {
 
     const target = clamp01(
       clamp01((energySlow - ENERGY_FLOOR) / ENERGY_SPAN) * (1 - CALM_SUPPRESS * calm) + SURGE_BOOST * surge,
-    ) * (1 - clamp01(unravel));
+    ) * gain;
     const tau = target > this.intensity ? ATTACK_TAU_SEC : RELEASE_TAU_SEC;
     this.intensity += (1 - Math.exp(-dtSec / tau)) * (target - this.intensity);
     this.intensity = clamp01(this.intensity);

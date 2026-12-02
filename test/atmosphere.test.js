@@ -4,6 +4,17 @@ import { Atmosphere } from '../src/world/Atmosphere.js';
 
 function mag(v) { return Math.hypot(v.x, v.y); }
 
+test('a Songprint front can reverse the dominant wind with the same biome and seed', () => {
+  const a = new Atmosphere(58);
+  a.energyEMA = 0.8;
+  a.songWindX = 0.9;
+  assert.ok(a.at(360, 240).x > 30);
+  assert.ok(Math.cos(a.prevailingAngle()) > 0);
+  a.songWindX = -0.9;
+  assert.ok(a.at(360, 240).x < -30);
+  assert.ok(Math.cos(a.prevailingAngle()) < 0);
+});
+
 test('field continuity: a small time step never produces a huge jump in the wind vector', () => {
   const a = new Atmosphere(1);
   a.update(1, 0.6); // let the energy EMA settle away from 0

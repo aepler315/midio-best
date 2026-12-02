@@ -141,6 +141,7 @@ export class ParticleField {
   update(dtSec, tSec, energyCurves, nowMs, calmLevel = 0, wind = null, groundYAt = null) {
     const rand = this.rand;
     const wx = wind ? wind.x : 0, wy = wind ? wind.y : 0;
+    const songWind = wind?.songWindX;
     for (const p of this.particles) {
       if (this.driftBias) {
         p.x += this.driftBias.vx * dtSec;
@@ -206,10 +207,11 @@ export class ParticleField {
             break;
           }
           // The fall angle itself rides the wind, not just a fixed slant.
-          p.vx = p._rainVxBase + wx * 1.6;
+          p.vx = p._rainVxBase * (Number.isFinite(songWind) ? 0.22 : 1) + wx * 1.6;
           p.x += p.vx * dtSec;
           p.y += p.vy * dtSec;
           if (p.x < -20) p.x += this.w + 40;
+          if (p.x > this.w + 20) p.x -= this.w + 40;
           // Land on the real terrain when the caller handed us a height
           // function (BiomeManager passes GroundField.heightAt, remapped
           // to screen x). Fall back to the old screen-fraction shelf so
@@ -241,9 +243,11 @@ export class ParticleField {
           // Directional streaks blown hard across the screen -- reads as
           // its own weather (dust/debris on the gust) rather than bending
           // whatever else might be falling.
-          p.x += (p.vx + wx * 2) * dtSec;
+          p.windVx = Number.isFinite(songWind) ? p.vx * songWind + wx * 2 : p.vx + wx * 2;
+          p.x += p.windVx * dtSec;
           p.y += Math.sin(tSec * p.omega + p.phase) * 10 * dtSec;
           if (p.x > this.w + 20) Object.assign(p, this._spawn(-20, rand() * this.h));
+          if (p.x < -20 && p.windVx < 0) Object.assign(p, this._spawn(this.w + 20, rand() * this.h));
           break;
         case 'fog': {
           // Slow, near-static drifting haze patches -- a still, becalmed sky.
@@ -437,7 +441,7 @@ export class ParticleField {
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(p.x, p.y);
-          ctx.lineTo(p.x - p.vx * 0.05, p.y);
+          ctx.lineTo(p.x - (p.windVx ?? p.vx) * 0.05, p.y);
           ctx.stroke();
           break;
         case 'fog': {

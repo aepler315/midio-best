@@ -45,6 +45,16 @@ test('LightningFX respects velocity gate and cooldown', () => {
   assert.equal(fx._bolt, firstBolt, 'cooldown must suppress the second strike');
 });
 
+test('lightning clears its bolt, flash and cooldown when playback rewinds', () => {
+  const fx = new LightningFX(4);
+  fx.maybeTrigger(3000, 0.9, 1280, 480);
+  fx.update(1 / 60, 800);
+  assert.equal(fx.flash, 0);
+  assert.equal(fx._bolt, null);
+  fx.maybeTrigger(900, 0.9, 1280, 480);
+  assert.ok(fx._bolt, 'the next heavy kick may strike at the new playhead');
+});
+
 test('rain particles fall, splash at the ground line, and respawn', () => {
   const field = new ParticleField({ kind: 'rain', color: '#fff', count: 20, speed: 0 }, 1280, 720, 5);
   let sawSplash = false;

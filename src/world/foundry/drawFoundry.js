@@ -5,7 +5,6 @@ import { drawTiledStrip } from '../SilhouetteGenerator.js';
 import { CodaDirector } from '../../sim/CodaDirector.js';
 import { ensureContrast, styleDials } from '../../render/VisualStyle.js';
 import { groundGlowLights } from '../../render/LightField.js';
-import { celestialYFracFor, celestialXFracFor, horizonFade } from '../DayNight.js';
 import { capFlashAlpha } from '../../ui/Accessibility.js';
 import { hexToRgb } from '../../utils/color.js';
 
@@ -42,20 +41,9 @@ export function drawFoundryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
   if (phenomenaFull) mgr.meteors.draw(ctx, skyCanvas, mgr.reducedFlash);
   mgr._drawRingSystem(ctx, skyCanvas);
 
-  // Celestial body — often veiled behind smoke, small in the hot palettes.
-  const moonAlt = Math.max(dn.moonAlt, 0.30);
-  const celestialYFrac = celestialYFracFor(moonAlt);
-  const celestialXFrac = celestialXFracFor(dn.moonAz01 ?? 0.60);
-  const sunUp = (dn.sunAlt ?? 0) > 0.01;
-  if (sunUp) {
-    mgr._drawCelestial?.(ctx, skyCanvas, A, B, t, celestialYFrac, horizonFade(moonAlt) * 0.5, celestialXFrac);
-  } else {
-    mgr._drawMoon(
-      ctx, skyCanvas, celestialYFrac, horizonFade(moonAlt) * 0.5,
-      0, celestialXFrac,
-      0.5, 1.0, mgr._moonPhase01?.() ?? 0.45,
-    );
-  }
+  const mandalaColor = mgr._rotated(mgr.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
+  mgr._drawFrameCelestial(ctx, skyCanvas, A, B, t);
+  mgr._drawSkyWeather(ctx, skyCanvas, 0.85, particleMul, mandalaColor);
   if (skyView) ctx.restore();
 
   const { from, to } = mgr.currentBlend || { from: A.name, to: B.name };
@@ -129,20 +117,21 @@ export function drawFoundryWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
 
   // Particles: embers, sparks, fog.
   const openA = mgr.openingGain;
-  const mandalaColor = mgr._rotated(mgr.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
   const rimOn = mgr._perf ? mgr._perf.rimLightEnabled : true;
   const particleLights = rimOn
     ? [mgr.light, ...groundGlowLights(mgr.groundField ? mgr.groundField.activeGlowScreenLights(worldX, originX) : [], mandalaColor)].filter(Boolean)
     : null;
   ctx.save();
-  if (openA < 0.999) ctx.globalAlpha = openA;
+  ctx.globalAlpha *= openA * mgr._ambientWeatherAlpha(A);
   mgr.fields.get(from)?.draw(ctx, particleMul * 1.2, mandalaColor, unravel, particleLights);
   ctx.restore();
   if (to !== from && t > 0.02) {
-    ctx.save(); ctx.globalAlpha = t * openA;
+    ctx.save(); ctx.globalAlpha *= t * openA * mgr._ambientWeatherAlpha(B);
     mgr.fields.get(to)?.draw(ctx, particleMul * 1.2, mandalaColor, unravel, particleLights);
     ctx.restore();
   }
+
+  if (mgr._songprintActive()) mgr._drawWeatherParticles(ctx, particleMul, mandalaColor, particleLights);
 
   if (phenomenaFull && mgr.meteors) {
     mgr.meteors.draw(ctx, canvas, mgr.reducedFlash);

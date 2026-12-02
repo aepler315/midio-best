@@ -1,8 +1,8 @@
-import { drawRidgeRefraction } from '../render/RidgeRefraction.js';
 import {
-  preloadTetonRange, getTetonMassif, tetonLayout, drawTetonMidrange, drawTetonMassif,
-  drawLodgepoleSpur, clipAlpineLake, drawLakeReflection, drawTetonGround,
+  preloadTetonRange, tetonLayout, drawTetonMidrange, drawTetonMassif,
+  drawLodgepoleSpur, clipAlpineLake, drawLakeReflection, drawTetonGround, drawTetonRefraction,
 } from '../render/TetonRange.js';
+import { songprintTerrainProfile } from './SongprintTerrain.js';
 // Orchestrates the 8-layer parallax contract (spec §4.1.1), biome
 // scheduling via novelty-curve segmentation (§4.1.3), and gamma-correct
 // profile crossfading (§4.1.4). Each biome is pure data (BiomeProfiles.js);
@@ -84,6 +84,7 @@ import { GroundScatter, SCATTER_RATIO } from './GroundScatter.js';
 import { flameFlicker, smokeDrift } from './Wildfire.js';
 import { castBiomes, classifyTransition, intensityBudget } from './Dramaturgy.js';
 import { cycleMs as dayNightCycleMs, dayNight, celestialYFracFor, celestialXFracFor, horizonFade, sunScreenFrac, cyclePhase01 } from './DayNight.js';
+import { drawSongprintSky, moonOrbit, supportsSkyWeather } from './SkyWeather.js';
 import { fuseSections } from '../lyrics/SectionFusion.js';
 import { scanLine } from '../lyrics/LyricLexicon.js';
 import { celestialApproach } from './CelestialApproach.js';
@@ -105,7 +106,7 @@ import { CodaDirector } from '../sim/CodaDirector.js';
 import { capFlashAlpha } from '../ui/Accessibility.js';
 import { superformula, ModalRing } from '../render/oscillators.js';
 import {
-  computeLight, celestialScreenPos, groundGlowLights, rimGain, CELESTIAL_DEFAULT_XFRAC,
+  computeLight, groundGlowLights, rimGain, CELESTIAL_DEFAULT_XFRAC,
 } from '../render/LightField.js';
 import {
   clamp, clamp01, smoothstep, mulberry32, hashSeed, lerpHue, lerp,
@@ -399,6 +400,7 @@ const MOON_SHADOW_COLOR = '#171d2a';
  *  to give the terminator the crater-shadow irregularity a real one has. */
 const MOON_QUARTER_SKEW = 4;
 const MOON_HALO_COLOR = '#aab8d8';
+const AMBIENT_PRECIPITATION = new Set(['rain', 'snow', 'petals']);
 
 // Fog band geometry (_drawFogBanks). Pure and exported so the "the gradient
 // reaches zero before the band edge" property is directly testable, rather
@@ -438,7 +440,7 @@ export function fogBandAlphaFractionAtY(geo, y) {
 }
 
 export class BiomeManager {
-  constructor({ conductor, energyCurves, durationMs, canvasWidth, canvasHeight, groundY, songSeed, groundField = null, fire = null, flood = null, customBiome = null, lyricSections = null, syncedLyrics = null, structure = null, conductorSchedule = null, worldId = null }) {
+  constructor({ conductor, energyCurves, durationMs, canvasWidth, canvasHeight, groundY, songSeed, songprint = null, groundField = null, fire = null, flood = null, customBiome = null, lyricSections = null, syncedLyrics = null, structure = null, conductorSchedule = null, worldId = null }) {
     this.conductor = conductor;
     this.energyCurves = energyCurves;
     this.durationMs = durationMs || 0;
@@ -452,6 +454,7 @@ export class BiomeManager {
     this.customBiome = customBiome || null;
     this.world = getWorld(worldId || DEFAULT_WORLD_ID);
     this.worldId = this.world.id;
+    this.tetonTerrain = this.world.kind === 'alpine' ? songprintTerrainProfile(songprint) ?? { seed: songSeed } : null;
     // Palettes live on the world. Alpine keeps the stock biomes (+ optional
     // MIDI-derived custom). City worlds bring their own night palettes and
     // ignore the alpine custom biome so a generated mountain skin never
@@ -678,6 +681,7 @@ export class BiomeManager {
     }
     this._weatherSuppress = 1; // eased 0..1: 0 while the active biome already has this exact particle kind
     this._activeWeatherIntensity = 0; // weatherState.intensity * suppress, computed in update(), read by draw()
+    this._songprintPresence = 0;
     this.snowCover = 0; // settled snow 0..1, set externally each frame from Simulation.snowCover -- drives the frost caps
 
     // Planets + astral artifacts: seeded per song/biome, drawn behind the
@@ -817,9 +821,12 @@ export class BiomeManager {
         this.rd.onKick();
         this.weaver.onKick(evt.vel);
         if (evt.vel > 0.78) this.murmuration.startle(evt.vel);
-        // Heavy kicks strike lightning, but only while a storm is blowing.
+        // Heavy kicks strike when the Songprint storm front is overhead.
         const active = this.currentBlend ? this._profile(this.currentBlend.t > 0.5 ? this.currentBlend.to : this.currentBlend.from) : null;
-        if (active && active.fx === 'lightning') this.lightning.maybeTrigger(evt.tMs, evt.vel, this.w, this.groundY);
+        const storm = this._songprintActive()
+          ? this.weatherState.storm01 > 0.42
+          : active?.fx === 'lightning';
+        if (storm) this.lightning.maybeTrigger(evt.tMs, evt.vel, this.w, this.groundY);
         // Beats ripple the water, but only while the lake is out.
         if (active && active.fx === 'lakeReflection') this.lakeRing.excite(3 + 9 * evt.vel);
         if (this._lastKickMs != null) {
@@ -1327,7 +1334,7 @@ export class BiomeManager {
   _rebuildStrips() {
     this.strips = new Map();
     if (this.world?.kind === 'alpine') {
-      preloadTetonRange(this.songSeed);
+      preloadTetonRange();
       return;
     }
     // One portrait per song: spectral mass + phrase-scale energy landmarks.
@@ -1769,7 +1776,12 @@ export class BiomeManager {
     // The Wind: one sample per frame, shared by every consumer below --
     // never re-derived per particle. An active weather front gusts it up:
     // rain and snow arrive WITH wind, not into still air.
-    this.atmosphere.turbulence = (pers.turbulence ?? 1) * (this.universeWindMul || 1) * (1 + 0.6 * this._activeWeatherIntensity);
+    const songprint = this._songprintActive();
+    this._songprintPresence += (1 - Math.exp(-dtSec / 0.8)) * (Number(songprint) - this._songprintPresence);
+    const storm = songprint ? this.weatherState.storm01 : 0;
+    this.atmosphere.turbulence = (pers.turbulence ?? 1) * (this.universeWindMul || 1)
+      * (1 + 0.6 * this._activeWeatherIntensity + 0.65 * storm);
+    this.atmosphere.songWindX = songprint ? this.weatherState.windX : null;
     const energyInstant = energyCurves ? clamp01(energyCurves.globalEnergy(nowMs, FLAT_WEIGHTS)) : 0;
     this.atmosphere.update(dtSec, energyInstant);
 
@@ -1782,12 +1794,10 @@ export class BiomeManager {
     const wind = this.atmosphere.at(worldX, this.h * 0.4);
     this.wind = wind;
 
-    // Music-reactive weather: stand down (eased, not snapped) if the active
-    // biome's own particle signature already IS this kind -- STORM already
-    // rains, ARCTIC already snows, SAKURA already sheds petals, EMBER
-    // already lofts embers, so this layer would just double them up there.
     const activeProfile = this._profile(t > 0.5 ? to : from);
-    const suppressTarget = activeProfile.particles.kind === this.weatherState.kind ? 0 : 1;
+    const ambientKind = activeProfile.particles.kind;
+    const directedPrecipitation = songprint && AMBIENT_PRECIPITATION.has(ambientKind);
+    const suppressTarget = !directedPrecipitation && ambientKind === this.weatherState.kind ? 0 : 1;
     this._weatherSuppress += (1 - Math.exp(-dtSec / 1.0)) * (suppressTarget - this._weatherSuppress);
     this._activeWeatherIntensity = this.weatherState.intensity * this._weatherSuppress;
     // Rain (and any other ground-colliding particle) lands on the real
@@ -1837,7 +1847,7 @@ export class BiomeManager {
     this.swarm.update(nowMs, dtSec, energyCurves, this._beatMs, calmLevel);
     this.ribbon.update(nowMs, dtSec, energyCurves, calmLevel);
     this.rd.update(nowMs, dtSec, energyCurves, calmLevel);
-    this.lightning.update(dtSec);
+    this.lightning.update(dtSec, nowMs);
     this.lightRig.update(nowMs, dtSec, this._beatMs, calmLevel, this.budget, this.fever || 0);
     this.meteors.update(dtSec);
     this.weaver.update(nowMs, dtSec);
@@ -1922,40 +1932,8 @@ export class BiomeManager {
     // the celestial itself, the mandala/light-rig anchor, and the ocean's
     // reflection glint, so everything tracks the same body.
     const dn = dayNight(this.tSec * 1000, this._dayNightCycleMs);
-    const sunUp = dn.sunAlt > 0.001;
-    const activeAlt = sunUp ? dn.sunAlt : dn.moonAlt;
-    // Cast shadow (Stage 5 of the mountain overhaul): a near range can only
-    // physically shadow a farther one when light comes from roughly behind
-    // the camera -- low on the horizon, not overhead -- so strength is tied
-    // to how LOW the active body currently sits (activeAlt near 0 = near
-    // the horizon = longest shadows), not to any particular light direction.
-    this._castShadowStrength = (1 - clamp01(activeAlt)) * CAST_SHADOW_MAX;
-    const celestialYFrac = celestialYFracFor(activeAlt);
-    // ...and how far across the sky it has travelled. Whichever body is up
-    // owns the light, so the light's anchor follows that body's own arc --
-    // which is what makes shadows swing through the day instead of pointing
-    // one fixed direction from dawn to dusk.
-    const celestialXFrac = celestialXFracFor(sunUp ? dn.sunAz01 : dn.moonAz01);
 
-    // Movement VII: the celestial body doubles as a light -- every
-    // consumer downstream this frame (layers, characters, obstacles)
-    // reads the same `this.light` rather than re-deriving its position.
-    const lightStage = this.world?.kind === 'abyssal' || this.world?.kind === 'nave'
-      ? canvas
-      : skyView?.stage ?? canvas;
-    this.light = computeLight({
-      canvasWidth: lightStage.width, canvasHeight: lightStage.height,
-      celestialYFrac, celestialXFrac, haloColorHex: this.currentHaloColor(),
-      budget: this._lightBudget, unravel: this.unravel,
-      dayArcAlpha: dn.dawnAlpha + dn.duskAlpha,
-      reducedFlash: this.reducedFlash,
-    });
-
-    // The horizon color, and from it the air color every range body and the
-    // ground are washed toward. Computed HERE, above the world-kind dispatch
-    // below, rather than further down in the classic path -- seven of the
-    // eight kinds return before that point, so `_airColor` was simply never
-    // set for any of them and every consumer silently fell back.
+    // Resolve the air color before any of the world-specific render paths.
     const horizonPull = (0.62 * (dn.night || 0) + (styleDials(this.visualStyle).spaceWash ? 0.14 : 0)) * 0.45;
     const skyHorizon = this._rotated(this.lerpCache.get(A.sky[2], B.sky[2], t));
     const skyHorizonNight = horizonPull > 0.02
@@ -1964,6 +1942,30 @@ export class BiomeManager {
     this._airColor = skyHorizonNight;
 
     const _kind = this.world?.kind;
+    const lightStage = _kind === 'abyssal' || _kind === 'nave' ? canvas : skyView?.stage ?? canvas;
+    const celestial = this._placeCelestial(lightStage, dn, _kind);
+    this._celestialFrame = celestial;
+    // Cast shadow (Stage 5 of the mountain overhaul): a near range can only
+    // physically shadow a farther one when light comes from roughly behind
+    // the camera -- low on the horizon, not overhead -- so strength is tied
+    // to how LOW the active body currently sits (activeAlt near 0 = near
+    // the horizon = longest shadows), not to any particular light direction.
+    this._castShadowStrength = (1 - clamp01(celestial.alt)) * CAST_SHADOW_MAX;
+    const celestialXFrac = celestial.anchor.x / Math.max(1, lightStage.width);
+    const celestialYFrac = celestial.anchor.y / Math.max(1, lightStage.height);
+
+    // Movement VII: the celestial body doubles as a light -- every
+    // consumer downstream this frame (layers, characters, obstacles)
+    // reads the same `this.light` rather than re-deriving its position.
+    this.light = computeLight({
+      canvasWidth: lightStage.width, canvasHeight: lightStage.height,
+      celestialYFrac, celestialXFrac,
+      haloColorHex: celestial.isMoon && this._songprintActive() ? MOON_HALO_COLOR : this.currentHaloColor(),
+      budget: this._lightBudget, unravel: this.unravel,
+      dayArcAlpha: dn.dawnAlpha + dn.duskAlpha,
+      reducedFlash: this.reducedFlash,
+    });
+
     // Five of these six newer world kinds get the same deep-sky star layer
     // (drawDeepSky/weaver/meteors) the classic path below draws -- it was
     // simply never ported when each kind got split into its own draw
@@ -2049,7 +2051,6 @@ export class BiomeManager {
     // ordinary source-over) now properly occludes whatever of these fell
     // behind its disc, same as it always did for the plain star layer in
     // _drawSky/_drawStarfield (also drawn before the celestial bodies).
-    this.lightning.draw(ctx, skyCanvas, this.tSec * 1000, this.reducedFlash); // behind the ranges: bolts land beyond the hills
     // Space ridge: orbital jewelry — faint in Soft, present in Neon. Drawn
     // here, before the celestial bodies, so the moon's opaque disc properly
     // occludes it (see the moon backing disc below).
@@ -2071,22 +2072,7 @@ export class BiomeManager {
     if (phenomenaFull) this.meteors.draw(ctx, skyCanvas, this.reducedFlash); // reward volleys, same deep-sky depth, occluded by the ranges drawn below
     this._drawRingSystem(ctx, skyCanvas);
 
-    // The sun (this biome's celestial, crossfaded A->B as usual) while
-    // it's up; a plain pale moon takes over once it sets. Both fade in/out
-    // over their last stretch of altitude rather than popping at the
-    // horizon, and both rise from and set into the sea horizon.
-    if (sunUp) this._drawCelestial(ctx, skyCanvas, A, B, t, celestialYFrac, horizonFade(dn.sunAlt), celestialXFrac);
-    if (dn.moonAlt > 0.001) {
-      // Where the sun really is -- below the horizon all night, which is the
-      // whole point: it's what makes the moon read as lit from underneath.
-      const sun = sunScreenFrac(cyclePhase01(this.tSec * 1000, this._dayNightCycleMs));
-      this._drawMoon(
-        ctx, skyCanvas, celestialYFracFor(dn.moonAlt), horizonFade(dn.moonAlt),
-        0.22 * this.spaceRidge.tidalOffsetPx(skyCanvas.height),
-        celestialXFracFor(dn.moonAz01),
-        sun.xFrac, sun.yFrac, this._moonPhase01(),
-      );
-    }
+    this._drawFrameCelestial(ctx, skyCanvas, A, B, t);
     // Both are pure background phenomena (a ~700-point spirograph path and a
     // ~420-point attractor trail redrawn every frame) -- real atmosphere but
     // never gameplay, so they shed at the same rung as the rest of the
@@ -2095,7 +2081,7 @@ export class BiomeManager {
     if (phenomenaFull && skyA > 0.02) {
       const prevM = this.mandala.intensity;
       this.mandala.intensity = prevM * skyA;
-      this.mandala.draw(ctx, skyCanvas.width * celestialXFrac, skyCanvas.height * celestialYFrac, skyCanvas.height * 0.30 * this.mandalaScaleMul, mandalaColor);
+      this.mandala.draw(ctx, celestial.anchor.x, celestial.anchor.y, skyCanvas.height * 0.30 * this.mandalaScaleMul, mandalaColor);
       this.mandala.intensity = prevM;
     }
     // Phenomena layer, deep sky: cymatic dust settling into Chladni
@@ -2109,12 +2095,12 @@ export class BiomeManager {
       this.ribbon.intensity = prevR;
     }
     // Light shafts end behind rock, including when the camera pulls back.
-    this.lightRig.draw(ctx, skyCanvas, skyCanvas.width * celestialXFrac, skyCanvas.height * celestialYFrac, mandalaColor, particleMul, this.reducedFlash);
+    this._drawSkyWeather(ctx, skyCanvas, dn.night, particleMul, mandalaColor);
     if (skyView) ctx.restore();
 
     const motion = this.reducedFlash ? 0.25 : 1;
     const landscapeX = this._landscapeX;
-    const layout = tetonLayout(canvas, this._zoomedGroundY(canvas), landscapeX, this._danceSustain * motion);
+    const layout = tetonLayout(canvas, this._zoomedGroundY(canvas), landscapeX, this._danceSustain * motion, this.tetonTerrain);
     const tint = ensureContrast(this._rotated(this.lerpCache.get(A.silhouette, B.silhouette, t)), skyHorizonNight, 0.14);
     const farKick = ridgeKickEnv(this.tSec * 1000 - this._danceKickMs - DANCE_LAYERS.L2.delaySec * 1000) * this._danceKickAmp;
     if (phenomenaFull) this.farVignettes.draw(ctx, canvas, worldX, {
@@ -2124,9 +2110,9 @@ export class BiomeManager {
     });
     // Fog banks belong in the basin behind the exposed granite faces.
     this._drawFogBanks(ctx, canvas);
-    drawRidgeRefraction(ctx, getTetonMassif(this.songSeed), layout, this._eqSmoothed,
+    drawTetonRefraction(ctx, layout, this._eqSmoothed,
       mandalaColor, this.tSec, this._mirageRecipe, this.budget, this.reducedFlash);
-    drawTetonMassif(ctx, layout, this.songSeed, dn.night);
+    drawTetonMassif(ctx, layout, dn.night);
     drawTetonMidrange(ctx, layout, dn.night);
 
     // Keep the water and its wildlife in the valley at the mountain foot.
@@ -2140,7 +2126,7 @@ export class BiomeManager {
     ctx.scale(1, waterScale);
     this._drawOcean(ctx, canvas, worldX, A, B, t, phenomenaFull, dn.night);
     ctx.restore();
-    drawLakeReflection(ctx, layout, this.songSeed, dn.night);
+    drawLakeReflection(ctx, layout, dn.night);
     ctx.translate(0, layout.lakeY - canvas.height * OCEAN_HORIZON_FRAC * waterScale);
     ctx.scale(1, waterScale);
     this._drawOceanLife(ctx, canvas, worldX, A, B, t, phenomenaFull);
@@ -2168,21 +2154,18 @@ export class BiomeManager {
       ].filter(Boolean)
       : null;
     ctx.save();
-    if (openA < 0.999) ctx.globalAlpha = openA;
+    ctx.globalAlpha *= openA * this._ambientWeatherAlpha(A);
     this.fields.get(from).draw(ctx, particleMul, mandalaColor, this.unravel, particleLights);
     ctx.restore();
     if (to !== from && t > 0.02) {
-      ctx.save(); ctx.globalAlpha = t * openA;
+      ctx.save(); ctx.globalAlpha *= t * openA * this._ambientWeatherAlpha(B);
       this.fields.get(to).draw(ctx, particleMul, mandalaColor, this.unravel, particleLights);
       ctx.restore();
     }
     // Music-reactive weather, same mid-depth as the ambient field above --
     // density (and thus fever's boost) comes free from `particleMul`, hue
     // convergence at the coda comes free from `this.unravel`.
-    if (this._activeWeatherIntensity > 0.01) {
-      const weatherField = this.weatherFields.get(this.weatherState.kind);
-      if (weatherField) weatherField.draw(ctx, this._activeWeatherIntensity * particleMul, mandalaColor, this.unravel, particleLights);
-    }
+    this._drawWeatherParticles(ctx, particleMul, mandalaColor, particleLights);
 
     // The Kuramoto swarm shares this depth: synchronized flashing motes,
     // with the murmuration wheeling among them. Same optional-phenomena rung
@@ -2190,7 +2173,7 @@ export class BiomeManager {
     // frame, atmosphere rather than gameplay.
     if (phenomenaFull) this.swarm.draw(ctx, canvas, mandalaColor);
     if (phenomenaFull) this.murmuration.draw(ctx, this.tSec * 1000, mandalaColor, particleMul);
-    drawLodgepoleSpur(ctx, canvas.width, layout, dn.night);
+    drawLodgepoleSpur(ctx, layout, dn.night);
 
     // Keep the ground and cast at their normal scale as the mountains pull back.
     const groundCanvas = groundView ? groundView.stage : canvas;
@@ -3398,13 +3381,110 @@ export class BiomeManager {
     });
   }
 
-  _drawCelestial(ctx, canvas, A, B, t, cyFrac = 0.22, alpha = 1, cxFrac = CELESTIAL_DEFAULT_XFRAC) {
+  _songprintActive() {
+    return !!this.weatherState?.songprintActive && supportsSkyWeather(this.world?.kind);
+  }
+
+  _placeCelestial(canvas, dn, kind) {
+    const weather = this._songprintActive() ? this.weatherState : null;
+    let isMoon = dn.sunAlt <= 0.001;
+    let alphaMul = 1;
+    let alt = isMoon ? dn.moonAlt : dn.sunAlt;
+    let az = isMoon ? dn.moonAz01 : dn.sunAz01;
+    let tidal = 0;
+    let sun;
+
+    switch (kind) {
+      case 'city':
+        isMoon = true;
+        alt = Math.max(dn.moonAlt, 0.35);
+        az = dn.moonAz01;
+        sun = { xFrac: 0.5, yFrac: 1.15 };
+        break;
+      case 'foundry':
+        isMoon = dn.sunAlt <= 0.01;
+        alt = Math.max(dn.moonAlt, 0.30);
+        az = dn.moonAz01;
+        alphaMul = 0.5;
+        sun = { xFrac: 0.5, yFrac: 1.0 };
+        break;
+      case 'strip':
+        isMoon = dn.sunAlt <= 0.01;
+        alt = isMoon ? Math.max(dn.moonAlt, 0.25) : Math.max(dn.sunAlt, 0.15);
+        az = isMoon ? dn.moonAz01 : dn.sunAz01;
+        sun = { xFrac: 0.5, yFrac: 1.1 };
+        break;
+      case 'overgrowth':
+        isMoon = !!weather && isMoon;
+        alt = Math.max(isMoon ? dn.moonAlt : dn.sunAlt, 0.35);
+        az = isMoon ? dn.moonAz01 : dn.sunAz01;
+        alphaMul = 0.4;
+        sun = { xFrac: 0.5, yFrac: 1.15 };
+        break;
+      default:
+        if (isMoon && supportsSkyWeather(kind)) {
+          sun = sunScreenFrac(cyclePhase01(this.tSec * 1000, this._dayNightCycleMs));
+          tidal = clamp(0.22 * this.spaceRidge.tidalOffsetPx(canvas.height), -6, 6);
+        }
+    }
+
+    const { xFrac, yFrac } = isMoon
+      ? moonOrbit(alt, az, weather, this.reducedFlash)
+      : { xFrac: celestialXFracFor(az), yFrac: celestialYFracFor(alt) };
+    const anchor = this._celestialApproachAt(canvas, canvas.width * xFrac, canvas.height * yFrac + tidal);
+    return { isMoon, alt, alpha: alphaMul * horizonFade(alt), anchor, sun, stageWidth: canvas.width };
+  }
+
+  _drawFrameCelestial(ctx, canvas, A, B, t) {
+    const { isMoon, alpha, anchor, sun } = this._celestialFrame;
+    if (alpha <= 0.02) return;
+    if (isMoon) {
+      this._drawMoon(ctx, canvas, 0, alpha, 0, 0, sun?.xFrac, sun?.yFrac, this._moonPhase01(), anchor);
+    } else {
+      this._drawCelestial(ctx, canvas, A, B, t, 0, alpha, 0, anchor);
+    }
+  }
+
+  _drawSkyWeather(ctx, canvas, night, particleMul, haloColor) {
+    const songprint = this._songprintActive();
+    const { isMoon, alpha, anchor } = this._celestialFrame;
+    const classic = !this.world || this.world.kind === 'alpine';
+    if (classic || (songprint && isMoon)) {
+      const weather = this.weatherState;
+      const visibility = songprint && isMoon
+        ? alpha * (1 - 0.38 * clamp01(weather.cloud01)) * (1 - 0.32 * clamp01(weather.storm01))
+        : 1;
+      this.lightRig.draw(ctx, canvas, anchor.x, anchor.y,
+        songprint && isMoon ? MOON_HALO_COLOR : haloColor, particleMul, this.reducedFlash, {
+          songAim: songprint && isMoon ? weather.moonX : 0,
+          visibility,
+        });
+    }
+    if (songprint) drawSongprintSky(ctx, canvas, this.weatherState, night, this.reducedFlash, particleMul);
+    this.lightning.draw(ctx, canvas, this.tSec * 1000, this.reducedFlash);
+  }
+
+  _ambientWeatherAlpha(profile) {
+    return AMBIENT_PRECIPITATION.has(profile.particles.kind) ? 1 - this._songprintPresence : 1;
+  }
+
+  _drawWeatherParticles(ctx, particleMul, haloColor, lights) {
+    if (this._activeWeatherIntensity <= 0.01) return;
+    const field = this.weatherFields.get(this.weatherState.kind);
+    if (!field) return;
+    ctx.save();
+    ctx.globalAlpha *= Math.min(1, 0.35 + this._activeWeatherIntensity);
+    field.draw(ctx, this._activeWeatherIntensity * particleMul, haloColor, this.unravel, lights);
+    ctx.restore();
+  }
+
+  _drawCelestial(ctx, canvas, A, B, t, cyFrac = 0.22, alpha = 1, cxFrac = CELESTIAL_DEFAULT_XFRAC, anchor = null) {
     // The body is closing over the length of the song: its arc climbs higher
     // above the sea and its disc grows as 1/distance, so the size
     // accelerates while the path barely seems to change. See
     // CelestialApproach.js for why that ratio is the whole effect -- and for
     // why nothing here pulls the body toward a point.
-    const app = this._celestialApproachAt(canvas, canvas.width * cxFrac, canvas.height * cyFrac);
+    const app = anchor ?? this._celestialApproachAt(canvas, canvas.width * cxFrac, canvas.height * cyFrac);
     const cx = app.x, cy = app.y;
     const grow = app.scale;
     const rotCel = (c) => ({
@@ -3516,13 +3596,13 @@ export class BiomeManager {
    * is lit from below, which is exactly what it does in the sky.
    */
   _drawMoon(ctx, canvas, cyFrac, alpha, tidalOffsetPx = 0, cxFrac = CELESTIAL_DEFAULT_XFRAC,
-    sunXFrac = null, sunYFrac = null, phase01 = 0.5) {
+    sunXFrac = null, sunYFrac = null, phase01 = 0.5, anchor = null) {
     if (alpha <= 0.02) return;
     // Same approach the sun is on (CelestialApproach.js): both bodies are
     // closing on the convergence point, so the moon grows through the night
     // exactly as the sun grows through the day and the two agree about how
     // far away the sky is.
-    const app = this._celestialApproachAt(
+    const app = anchor ?? this._celestialApproachAt(
       canvas, canvas.width * cxFrac, canvas.height * cyFrac + clamp(tidalOffsetPx, -6, 6),
     );
     const cx = app.x, cy = app.y;
@@ -3957,7 +4037,8 @@ export class BiomeManager {
 
     if (phenomenaFull) {
       // Celestial reflection path: sun by day, cooler moon path at night.
-      const rx = canvas.width * 0.78;
+      const rx = this._songprintActive() && this._celestialFrame?.isMoon
+        ? canvas.width * clamp01(this.light.x / Math.max(1, this._celestialFrame.stageWidth)) : canvas.width * 0.78;
       const glintH = (nearY - horizonY) * 0.98;
       const shimmer = 5 * Math.sin(this.tSec * 1.1);
       const glintCol = night > 0.45 ? this._rotated(MOON_HALO_COLOR) : cap;
@@ -6043,6 +6124,9 @@ export class BiomeManager {
     // but the lake is where the terrain-EQ visually takes a rest -- a
     // still, flat surface instead of jittering EQ-bar terrain.
     const isLake = activeFx === 'lakeReflection';
+    const seasonTint = this._songprintActive() && this.weatherState.seasonStrength01 > 0.01
+      ? `rgba(${this.weatherState.seasonColorRgb},${this.weatherState.seasonStrength01 * 0.16})`
+      : null;
 
     if (this.groundField && !isLake) {
       // Ground as shifted EQ-bar-shaped slices (follow-up item 5): each bar
@@ -6058,6 +6142,10 @@ export class BiomeManager {
       const photoGround = tetonNight !== null
         && drawTetonGround(ctx, canvas, worldX - originX,
           bars.reduce((top, bar) => Math.min(top, bar.y), this.groundY - 32), tetonNight, fillPath);
+      if (seasonTint) {
+        ctx.fillStyle = seasonTint;
+        ctx.fill(fillPath);
+      }
       // Aerial perspective for the ground.
       //
       // Every range got this in Stage 3 of the mountain overhaul; the ground
@@ -6263,6 +6351,10 @@ export class BiomeManager {
       ctx.fillRect(0, localGroundY, canvas.width, canvas.height - localGroundY);
       if (!isLake && tetonNight !== null) {
         drawTetonGround(ctx, canvas, worldX - originX, localGroundY, tetonNight);
+      }
+      if (seasonTint) {
+        ctx.fillStyle = seasonTint;
+        ctx.fillRect(0, localGroundY, canvas.width, canvas.height - localGroundY);
       }
     }
 

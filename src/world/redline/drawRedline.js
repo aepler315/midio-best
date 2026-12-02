@@ -5,7 +5,6 @@ import { drawTiledStrip } from '../SilhouetteGenerator.js';
 import { CodaDirector } from '../../sim/CodaDirector.js';
 import { ensureContrast, styleDials } from '../../render/VisualStyle.js';
 import { groundGlowLights } from '../../render/LightField.js';
-import { celestialYFracFor, celestialXFracFor, horizonFade } from '../DayNight.js';
 import { capFlashAlpha, flashCompositeOp } from '../../ui/Accessibility.js';
 import { hexToRgb } from '../../utils/color.js';
 
@@ -43,20 +42,9 @@ export function drawRedlineWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
   if (phenomenaFull) mgr.meteors.draw(ctx, skyCanvas, mgr.reducedFlash);
   mgr._drawRingSystem(ctx, skyCanvas);
 
-  // Big sun or moon — always a dominant presence on the horizon.
-  const sunUp = (dn.sunAlt ?? 0) > 0.01;
-  const celestialAlt = sunUp ? Math.max(dn.sunAlt, 0.15) : Math.max(dn.moonAlt, 0.25);
-  const celestialYFrac = celestialYFracFor(celestialAlt);
-  const celestialXFrac = celestialXFracFor(sunUp ? (dn.sunAz01 ?? 0.5) : (dn.moonAz01 ?? 0.65));
-  if (sunUp) {
-    mgr._drawCelestial?.(ctx, skyCanvas, A, B, t, celestialYFrac, horizonFade(celestialAlt), celestialXFrac);
-  } else {
-    mgr._drawMoon(
-      ctx, skyCanvas, celestialYFrac, horizonFade(celestialAlt),
-      0, celestialXFrac,
-      0.5, 1.1, mgr._moonPhase01?.() ?? 0.55,
-    );
-  }
+  const mandalaColor = mgr._rotated(mgr.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
+  mgr._drawFrameCelestial(ctx, skyCanvas, A, B, t);
+  mgr._drawSkyWeather(ctx, skyCanvas, 0.6, particleMul, mandalaColor);
   if (skyView) ctx.restore();
 
   const { from, to } = mgr.currentBlend || { from: A.name, to: B.name };
@@ -124,20 +112,21 @@ export function drawRedlineWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn,
 
   // Particles: wind streaks, digital rain, flaresparks.
   const openA = mgr.openingGain;
-  const mandalaColor = mgr._rotated(mgr.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
   const rimOn = mgr._perf ? mgr._perf.rimLightEnabled : true;
   const particleLights = rimOn
     ? [mgr.light, ...groundGlowLights(mgr.groundField ? mgr.groundField.activeGlowScreenLights(worldX, originX) : [], mandalaColor)].filter(Boolean)
     : null;
   ctx.save();
-  if (openA < 0.999) ctx.globalAlpha = openA;
+  ctx.globalAlpha *= openA * mgr._ambientWeatherAlpha(A);
   mgr.fields.get(from)?.draw(ctx, particleMul, mandalaColor, unravel, particleLights);
   ctx.restore();
   if (to !== from && t > 0.02) {
-    ctx.save(); ctx.globalAlpha = t * openA;
+    ctx.save(); ctx.globalAlpha *= t * openA * mgr._ambientWeatherAlpha(B);
     mgr.fields.get(to)?.draw(ctx, particleMul, mandalaColor, unravel, particleLights);
     ctx.restore();
   }
+
+  if (mgr._songprintActive()) mgr._drawWeatherParticles(ctx, particleMul, mandalaColor, particleLights);
 
   drawRange('L4');
   drawRange('L5');

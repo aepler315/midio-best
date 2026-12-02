@@ -33,6 +33,7 @@ import { KeyDirector } from './KeyDirector.js';
 import { CodaDirector } from './CodaDirector.js';
 import { FilmFinish } from '../render/FilmFinish.js';
 import { BiomeManager } from '../world/BiomeManager.js';
+import { supportsSkyWeather } from '../world/SkyWeather.js';
 import { FractureEngine } from '../world/FractureEngine.js';
 import { WorldAssembly } from '../world/WorldAssembly.js';
 import { GroundField } from '../world/GroundField.js';
@@ -69,7 +70,7 @@ const V_REF = (2 * (1 - W) * H_BASE * 1.4) / (GAMMA * D_MIN);
 
 export class Simulation {
   constructor(conductor, paramBus, {
-    bpm = 120, energyCurves = null, canvasWidth = 1280, canvasHeight = 720,
+    bpm = 120, energyCurves = null, songprint = null, canvasWidth = 1280, canvasHeight = 720,
     customBiome = null, inputOffsetMs = 0, outputLatencyMs = null, lyricSections = null, syncedLyrics = null, structure = null,
     groove = null,
     songSeed: pinnedSeed = null,
@@ -239,6 +240,7 @@ export class Simulation {
     this.biomes = new BiomeManager({
       conductor, energyCurves, durationMs: conductor.durationMs,
       canvasWidth, canvasHeight, groundY: this.midio.groundY, songSeed,
+      songprint,
       groundField: this.groundField,
       fire: this.fire,
       flood: this.flood,
@@ -249,6 +251,7 @@ export class Simulation {
       conductorSchedule: conductorCues ? conductorCues.scheduleCues : null,
       worldId: this.worldId,
     });
+    if (songprint && supportsSkyWeather(this.biomes.world.kind)) this.weather.setSongprint(songprint);
     this.reducedFlash = false;
     this.visualStyle = 'rendered';
     this.biomes.reducedFlash = this.reducedFlash;
@@ -602,7 +605,7 @@ export class Simulation {
     this.biomes?.setVisualStyle?.(this.visualStyle);
   }
 
-  step(dtMs, nowMs) {
+  step(dtMs, nowMs, playbackMs = nowMs) {
     this.prev = this.curr;
     this.timeMs = nowMs;
     const dtSec = dtMs / 1000;
@@ -728,6 +731,7 @@ export class Simulation {
     this.weather.update(nowMs, dtSec, {
       valence: this.vibe.valence, epic: this.vibe.epic, calm: this.calm.level,
       energySlow: this.hype.slow, surge: this.hype.surge, unravel: this.coda.unravel,
+      songSec: Math.max(0, playbackMs - this.visualLagMs) / 1000,
     });
     // Disasters: the arbiter decides WHEN/IF a hazard starts (reading the
     // still-live directors for exclusivity, and live weather for fire's
@@ -1080,7 +1084,7 @@ export class Simulation {
     this.biomes.fever = this.fever.level; // the mountains dance harder as the fever climbs
     this.biomes.midioX = this.midio.screenX; // the light rig's drop-snap points at him
     this.biomes.midioY = this.midio.renderY;
-    this.biomes.weatherState = this.weather.state; // music-reactive rain/snow/petals/embers, decoupled from biome
+    this.biomes.weatherState = this.weather.state;
     this.biomes.dustLevel01 = this.quake.dustLevel01; // the air stays hazy for a while after a quake settles
     this.biomes.smokeLevel01 = this.fire.smokeLevel01; // the sky stays smoke-reddened for a while after a fire dies down
     // Parallel-universe drift (ParallelUniverseDirector): a per-section,

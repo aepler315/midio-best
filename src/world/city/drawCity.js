@@ -14,7 +14,6 @@ import { capFlashAlpha } from '../../ui/Accessibility.js';
 import { hexToRgb } from '../../utils/color.js';
 import { groundGlowLights } from '../../render/LightField.js';
 import { ensureContrast, styleDials } from '../../render/VisualStyle.js';
-import { celestialYFracFor, celestialXFracFor, horizonFade } from '../DayNight.js';
 
 const LAYER_RATIOS = { L2: 0.10, L3: 0.18, L4: 0.30, L5: 0.65 };
 const AERIAL_PULL = { L2: 0.50, L3: 0.32, L4: 0.14, L5: 0 };
@@ -73,15 +72,9 @@ export function drawCityWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn, ph
   if (phenomenaFull) mgr.meteors.draw(ctx, skyCanvas, mgr.reducedFlash);
   mgr._drawRingSystem(ctx, skyCanvas);
 
-  const moonAlt = Math.max(dn.moonAlt, 0.35);
-  const celestialYFrac = celestialYFracFor(moonAlt);
-  const celestialXFrac = celestialXFracFor(dn.moonAz01 ?? 0.72);
-  mgr._drawMoon(
-    ctx, skyCanvas, celestialYFrac, horizonFade(moonAlt),
-    0,
-    celestialXFrac,
-    0.5, 1.15, mgr._moonPhase01?.() ?? 0.6,
-  );
+  const mandalaColor = mgr._rotated(mgr.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
+  mgr._drawFrameCelestial(ctx, skyCanvas, A, B, t);
+  mgr._drawSkyWeather(ctx, skyCanvas, night, particleMul, mandalaColor);
   if (skyView) ctx.restore();
 
   const { from, to } = mgr.currentBlend || { from: A.name, to: B.name };
@@ -147,23 +140,19 @@ export function drawCityWorld(mgr, ctx, canvas, worldX, originX, A, B, t, dn, ph
 
   const openA = mgr.openingGain;
   const rimOn = mgr._perf ? mgr._perf.rimLightEnabled : true;
-  const mandalaColor = mgr._rotated(mgr.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
   const particleLights = rimOn
     ? [mgr.light, ...groundGlowLights(mgr.groundField ? mgr.groundField.activeGlowScreenLights(worldX, originX) : [], mandalaColor)].filter(Boolean)
     : null;
   ctx.save();
-  if (openA < 0.999) ctx.globalAlpha = openA;
+  ctx.globalAlpha *= openA * mgr._ambientWeatherAlpha(A);
   mgr.fields.get(from)?.draw(ctx, particleMul, mandalaColor, unravel, particleLights);
   ctx.restore();
   if (to !== from && t > 0.02) {
-    ctx.save(); ctx.globalAlpha = t * openA;
+    ctx.save(); ctx.globalAlpha *= t * openA * mgr._ambientWeatherAlpha(B);
     mgr.fields.get(to)?.draw(ctx, particleMul, mandalaColor, unravel, particleLights);
     ctx.restore();
   }
-  if (mgr._activeWeatherIntensity > 0.01) {
-    const weatherField = mgr.weatherFields.get(mgr.weatherState?.kind);
-    if (weatherField) weatherField.draw(ctx, mgr._activeWeatherIntensity * particleMul, mandalaColor, unravel, particleLights);
-  }
+  mgr._drawWeatherParticles(ctx, particleMul, mandalaColor, particleLights);
 
   mgr._drawFogBanks(ctx, canvas);
 

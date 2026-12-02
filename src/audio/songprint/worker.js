@@ -1,0 +1,11 @@
+import { analyze } from './analyze.js';
+
+self.onmessage = ({ data: { channels, sampleRate } }) => {
+  try {
+    const descriptor = analyze(channels, sampleRate);
+    const buffers = descriptor ? [descriptor.chroma.buffer, descriptor.tone.buffer, descriptor.profile.buffer] : [];
+    self.postMessage({ descriptor }, buffers);
+  } catch (error) {
+    self.postMessage({ error: String(error?.message || error) });
+  }
+};

@@ -29,7 +29,7 @@ import { Lane, melodyLaneForNote, laneForStemName, delegateByStemActivity } from
 import { clamp01 } from '../utils/math.js';
 
 /** Mono mixdown of an AudioBuffer's channels into one Float32Array. */
-function mixToMono(audioBuffer) {
+export function mixToMono(audioBuffer) {
   const n = audioBuffer.length;
   const chans = [];
   for (let c = 0; c < audioBuffer.numberOfChannels; c++) chans.push(audioBuffer.getChannelData(c));
