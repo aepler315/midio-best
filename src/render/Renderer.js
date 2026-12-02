@@ -12,7 +12,7 @@ import { ComposerStrip } from './ComposerStrip.js';
 import { RainbowBrush } from './RainbowBrush.js';
 import { GOLD_AFTERIMAGE_LIFE_MS } from '../sim/MidioPerformer.js';
 import { contactShadow } from '../world/ContactShadow.js';
-import { clamp01 } from '../utils/math.js';
+import { clamp, clamp01 } from '../utils/math.js';
 import { capFlashAlpha } from '../ui/Accessibility.js';
 import { LerpCache, hexToRgb } from '../utils/color.js';
 import { spectralFamily } from './spectral.js';
@@ -28,6 +28,8 @@ import { quantizeCanvas } from './PaletteQuantize.js';
 // (12px) plus a few px of corner reveal from the small impact roll, with
 // headroom to spare. See Renderer.draw's stageW/stageH derivation.
 const SHAKE_MARGIN_PX = 64;
+const NIGHTLAPSE_BANK_RAD = 0.036;
+const NIGHTLAPSE_PERIOD_MS = 20000;
 
 const MIDIO_DRAW_SCALE = 2.15; // render-only; physics footprint stays 23px half-width
 
@@ -211,6 +213,16 @@ export class Renderer {
     const pose = sim.lerpState(alpha);
     const camera = sim.camera;
     const biomeManager = sim.biomes || null;
+    const worldKind = biomeManager?.world?.kind;
+    let landRoll = camera.roll || 0;
+    if (!sim.reducedFlash && worldKind && worldKind !== 'abyssal' && worldKind !== 'nave') {
+      // A shallow arc of Earth's rotation, with the view locked to the sky.
+      // Limit the combined bank and impact roll to the space left after shake.
+      const bank = NIGHTLAPSE_BANK_RAD * Math.sin(sim.timeMs * (2 * Math.PI / NIGHTLAPSE_PERIOD_MS));
+      const room = Math.max(0, SHAKE_MARGIN_PX - Math.max(Math.abs(camera.shakeX), Math.abs(camera.shakeY)));
+      const rollLimit = room / Math.hypot(baseStageW / 2, baseStageH / 2);
+      landRoll = clamp(landRoll + bank, -rollLimit, rollLimit);
+    }
     const perf = sim.perf || null;
     const particleMul = perf ? perf.particleMul : 1;
 
@@ -218,28 +230,16 @@ export class Renderer {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(sx, 0, 0, sy, 0, 0);
 
-    // Impact roll and screen shake both still pivot on the visible window's
-    // own center -- which now sits SHAKE_MARGIN_PX inside the padded stage,
-    // not at the stage's own center -- so they never scroll the world
-    // sideways regardless of the current zoom level, and shakeX/Y pan
-    // within the reserve margin instead of past the edge of drawn content.
-    //
-    // The two translates below are NOT a no-op pair around the rotate: for
-    // pure translation they'd cancel back to just (shakeX, shakeY) regardless
-    // of viewCx/viewCy (translate(a) then translate(-a+s) nets to translate(s)
-    // for any a) -- which is exactly the bug an earlier version of this had.
-    // Content is still only ever painted over stage-space [0, stageW], so
-    // that cancellation left the visible window flush against content's own
-    // origin, using none of the padding on the negative/left or negative/top
-    // side -- a positive shakeX still exposed raw canvas on the left. The
-    // explicit "- SHAKE_MARGIN_PX" term below is the real, non-cancelling
-    // shift that seats the visible window inset by the margin on every side.
-    const viewCx = baseStageW / 2 + SHAKE_MARGIN_PX;
-    const viewCy = baseStageH / 2 + SHAKE_MARGIN_PX;
+    // Both terrestrial views pivot around the visible center. Translate
+    // from the padded geometry so shake can use the reserve on all sides.
+    const applyLandView = (width, height) => {
+      const cx = width / 2, cy = height / 2;
+      ctx.translate(cx, cy);
+      ctx.rotate(landRoll);
+      ctx.translate(-cx + camera.shakeX - SHAKE_MARGIN_PX, -cy + camera.shakeY - SHAKE_MARGIN_PX);
+    };
     ctx.save();
-    ctx.translate(viewCx, viewCy);
-    ctx.rotate(camera.roll || 0); // damped impact roll, pivoting on screen center
-    ctx.translate(-viewCx + camera.shakeX - SHAKE_MARGIN_PX, -viewCy + camera.shakeY - SHAKE_MARGIN_PX);
+    applyLandView(baseStageW, baseStageH);
 
     // Ground view: a SECOND, never-zoomed transform that BiomeManager.draw()
     // switches to right before painting the ground and everything from
@@ -254,8 +254,6 @@ export class Renderer {
     // mountains use the wider view while the ground keeps its original scale.
     const sxFixed = canvas.width / nominalW;
     const syFixed = canvas.height / nominalH;
-    const groundViewCx = nominalW / 2 + SHAKE_MARGIN_PX;
-    const groundViewCy = nominalH / 2 + SHAKE_MARGIN_PX;
     const groundStage = this._groundStageView || (this._groundStageView = { width: 0, height: 0 });
     groundStage.width = nominalW + 2 * SHAKE_MARGIN_PX;
     groundStage.height = nominalH + 2 * SHAKE_MARGIN_PX;
@@ -271,9 +269,7 @@ export class Renderer {
       stage: groundStage,
       apply: () => {
         ctx.setTransform(sxFixed, 0, 0, syFixed, 0, 0);
-        ctx.translate(groundViewCx, groundViewCy);
-        ctx.rotate(camera.roll || 0);
-        ctx.translate(-groundViewCx + camera.shakeX - SHAKE_MARGIN_PX, -groundViewCy + camera.shakeY - SHAKE_MARGIN_PX);
+        applyLandView(nominalW, nominalH);
       },
     };
 

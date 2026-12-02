@@ -127,6 +127,9 @@ const LAYER_RATIOS = { L1: 0.05, L2: 0.10, L3: 0.18, L4: 0.30, L5: 0.65, L6: 1.0
 // catalogue has to cover every pixel that can ever be sky.
 const STAR_SKY_FRAC = 1;
 const STAR_CATALOGUE_COUNT = 560;
+const TETON_TRAVEL_MULTIPLIER = 2.15;
+const TETON_TWILIGHT_FLOOR = 0.72;
+const TETON_SUN_ALPHA = 0.38;
 // Aerial perspective per parallax layer: how far each range's own fill is
 // pulled toward the sky-horizon color before it is drawn. L5 is the
 // nearest range and keeps the biome's authored silhouette color exactly;
@@ -414,16 +417,15 @@ const AMBIENT_PRECIPITATION = new Set(['rain', 'snow', 'petals']);
 // 'lighter' compositing). That was the hard line reported at ~0.15h, and
 // its fainter twin at ~0.70h, the band's other edge.
 //
-// Fix: paint an ELLIPSE instead of a circle, squashed just enough that it
-// reaches zero exactly at the band's own top/bottom -- same footprint,
-// same horizontal reach, nothing left for the rect to cut.
-export const FOG_BAND_TOP_FRAC = 0.15;
-export const FOG_BAND_HEIGHT_FRAC = 0.55;
+// Fit an ellipse to the depth of the lake basin so the fog fades before
+// it can veil the stars above the mountains.
+export const FOG_BAND_TOP_FRAC = 0.54;
+export const FOG_BAND_HEIGHT_FRAC = 0.20;
 
 /** @returns {{cy:number, r:number, yScale:number, bandTop:number, bandBottom:number}} */
-export function fogBandGradientGeometry(canvasWidth, canvasHeight) {
-  const bandTop = canvasHeight * FOG_BAND_TOP_FRAC;
+export function fogBandGradientGeometry(canvasWidth, canvasHeight, basinY = null) {
   const bandH = canvasHeight * FOG_BAND_HEIGHT_FRAC;
+  const bandTop = basinY == null ? canvasHeight * FOG_BAND_TOP_FRAC : basinY - bandH * 0.5;
   const cy = bandTop + bandH * 0.5;
   const r = canvasWidth * 0.45;
   const yScale = (bandH * 0.5) / r;
@@ -1620,8 +1622,9 @@ export class BiomeManager {
   update(nowMs, dtSec, energyCurves, calmLevel = 0, worldX = 0) {
     this.tSec = nowMs / 1000;
     this.calmLevel = calmLevel;
-    // Integrate travel so toggling reduced motion slows the scenery in place.
-    this._landscapeX += (worldX - this._danceWorldX) * (this.reducedFlash ? 0.25 : 1);
+    // The distant plates sweep by at timelapse speed. Apply the rate to
+    // travel as it accrues so the terrain stays put when motion is reduced.
+    this._landscapeX += (worldX - this._danceWorldX) * (this.reducedFlash ? 0.25 : TETON_TRAVEL_MULTIPLIER);
     this._danceWorldX = worldX; // kept for farRidgeSwell01(), read by the sim
     const {
       from, to, t, fromHeightMul, toHeightMul, fromSnowLine01, toSnowLine01,
@@ -1931,7 +1934,14 @@ export class BiomeManager {
     // sky should read. Computed once per frame -- feeds the sky gradient,
     // the celestial itself, the mandala/light-rig anchor, and the ocean's
     // reflection glint, so everything tracks the same body.
+    const teton = (this.world?.kind ?? 'alpine') === 'alpine';
     const dn = dayNight(this.tSec * 1000, this._dayNightCycleMs);
+    if (teton) {
+      // Leave the stars readable through the bright part of the cycle.
+      dn.night = lerp(TETON_TWILIGHT_FLOOR, 1, dn.night);
+      dn.dawnAlpha *= TETON_SUN_ALPHA;
+      dn.duskAlpha *= TETON_SUN_ALPHA;
+    }
 
     // Resolve the air color before any of the world-specific render paths.
     const horizonPull = (0.62 * (dn.night || 0) + (styleDials(this.visualStyle).spaceWash ? 0.14 : 0)) * 0.45;
@@ -1944,6 +1954,7 @@ export class BiomeManager {
     const _kind = this.world?.kind;
     const lightStage = _kind === 'abyssal' || _kind === 'nave' ? canvas : skyView?.stage ?? canvas;
     const celestial = this._placeCelestial(lightStage, dn, _kind);
+    if (teton && !celestial.isMoon) celestial.alpha *= TETON_SUN_ALPHA;
     this._celestialFrame = celestial;
     // Cast shadow (Stage 5 of the mountain overhaul): a near range can only
     // physically shadow a farther one when light comes from roughly behind
@@ -2109,7 +2120,7 @@ export class BiomeManager {
       sky: this._rotated(this.lerpCache.get(A.sky[1], B.sky[1], t)), halo: mandalaColor,
     });
     // Fog banks belong in the basin behind the exposed granite faces.
-    this._drawFogBanks(ctx, canvas);
+    this._drawFogBanks(ctx, canvas, layout.lakeY);
     drawTetonRefraction(ctx, layout, this._eqSmoothed,
       mandalaColor, this.tSec, this._mirageRecipe, this.budget, this.reducedFlash);
     drawTetonMassif(ctx, layout, dn.night);
@@ -2920,7 +2931,6 @@ export class BiomeManager {
     if (alpha < 0.04) return;
 
     const twinkleRate = 1.15 + 0.7 * (this.calmLevel || 0) + 0.35 * night;
-    const scroll = (this.tSec * 1.8) % canvas.width; // glacial drift
     // The sky field's height on the ACTUAL canvas being drawn to -- shared
     // by every rescale below (stars, dust lanes, deep sky) so they all
     // agree on where the field ends, no matter how wide the stage is.
@@ -3055,15 +3065,8 @@ export class BiomeManager {
       // (especially near the horizon, after extinction), leaving only the
       // brighter mid-sky survivors — another way the stars read as a chunk.
       if (a < 0.01) continue;
-      const layerDrift = (1 + s.layer * 0.6) * scroll * 0.02;
-      // Rescaled from the cached fraction against the ACTUAL canvas, not the
-      // (possibly narrower) field the catalogue was generated over -- a
-      // camera pull-back widens the stage BiomeManager draws into, and an
-      // absolute pixel baked in at generation time would stay pinned to its
-      // original span while the sky around it widened.
-      let x = s.xFrac * canvas.width + layerDrift;
-      if (x > canvas.width) x -= canvas.width;
-      else if (x < 0) x += canvas.width;
+      // The stars twinkle in place on the renderer's fixed sky viewport.
+      const x = s.xFrac * canvas.width;
       const y = s.yFrac * skyH;
       const sz = s.size;
 
@@ -3136,8 +3139,7 @@ export class BiomeManager {
       const pa = alpha * p.bright * extinction01(p.altitude01) * 1.15;
       if (pa < 0.03) continue;
       const py = p.yFrac * skyH;
-      let px = p.xFrac * canvas.width + scroll * 0.02;
-      if (px > canvas.width) px -= canvas.width;
+      const px = p.xFrac * canvas.width;
       const r = 3.2 * p.size;
       ctx.globalAlpha = pa * 0.5;
       const pg = ctx.createRadialGradient(px, py, 0, px, py, r);
@@ -3453,7 +3455,7 @@ export class BiomeManager {
       const weather = this.weatherState;
       const visibility = songprint && isMoon
         ? alpha * (1 - 0.38 * clamp01(weather.cloud01)) * (1 - 0.32 * clamp01(weather.storm01))
-        : 1;
+        : isMoon ? 1 : alpha;
       this.lightRig.draw(ctx, canvas, anchor.x, anchor.y,
         songprint && isMoon ? MOON_HALO_COLOR : haloColor, particleMul, this.reducedFlash, {
           songAim: songprint && isMoon ? weather.moonX : 0,
@@ -4482,27 +4484,27 @@ export class BiomeManager {
   /** The Wind: 2-3 translucent fog banks drifting on the same global wind
    *  as everything else, opacity proportional to how calm the section is
    *  -- calm stretches finally get weather, not just slower motion. */
-  _drawFogBanks(ctx, canvas) {
+  _drawFogBanks(ctx, canvas, basinY) {
     const fogMul = styleDials(this.visualStyle).fogMul;
     // Always carries a little atmosphere, more on calm stretches.
     const calm = this.calmLevel || 0;
-    const alpha = 0.10 * fogMul + 0.14 * fogMul * calm;
+    const alpha = (0.07 + 0.075 * calm) * fogMul;
     if (alpha < 0.01) return;
     const period = canvas.width * 1.6;
     // See fogBandGradientGeometry's own doc comment: an ellipse fitted to
     // the band, reaching zero at its top/bottom, in place of the old circle
     // a shorter rect used to cut off mid-falloff.
-    const { cy, r, yScale } = fogBandGradientGeometry(canvas.width, canvas.height);
+    const { cy, r, yScale } = fogBandGradientGeometry(canvas.width, canvas.height, basinY);
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation = 'source-over';
     for (const bank of this._fogBanks) {
       for (const x of bank.x < canvas.width * 0.5 ? [bank.x, bank.x + period] : [bank.x]) {
         ctx.save();
         ctx.translate(x, cy);
         ctx.scale(1, yScale);
         const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
-        g.addColorStop(0, `rgba(255,255,255,${alpha})`);
-        g.addColorStop(1, 'rgba(255,255,255,0)');
+        g.addColorStop(0, `rgba(107,130,161,${alpha})`);
+        g.addColorStop(1, 'rgba(107,130,161,0)');
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.arc(0, 0, r, 0, Math.PI * 2);
