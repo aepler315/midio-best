@@ -67,3 +67,10 @@ test('the band footprint matches the documented fractions', () => {
   assert.equal(geo.bandTop, 720 * FOG_BAND_TOP_FRAC);
   assert.equal(geo.bandBottom, 720 * (FOG_BAND_TOP_FRAC + FOG_BAND_HEIGHT_FRAC));
 });
+
+test('lake fog follows the basin and leaves the upper sky clear', () => {
+  const geo = fogBandGradientGeometry(1280, 720, 480);
+  assert.equal(geo.cy, 480);
+  assert.equal(fogBandAlphaFractionAtY(geo, 360), 0);
+  assert.ok(fogBandAlphaFractionAtY(geo, 460) > 0.5);
+});
