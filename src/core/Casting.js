@@ -146,7 +146,7 @@ export function delegateByStemActivity(timeline, stems, rate) {
     let bestLane = null, bestLevel = 0.12; // a stem must be audibly ON to claim a note
     for (let s = 0; s < voters.length; s++) {
       const env = voters[s].env;
-      const level = env[Math.min(env.length - 1, frame)] / peaks[s];
+      const level = (env[frame] ?? 0) / peaks[s];
       if (level > bestLevel) { bestLevel = level; bestLane = voters[s].lane; }
     }
     if (bestLane && evt.lane !== bestLane) { evt.lane = bestLane; reassigned++; }

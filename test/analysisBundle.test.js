@@ -11,6 +11,7 @@ import {
 import { EnergyCurves } from '../src/audio/EnergyCurves.js';
 import { BANDS, FLAT_WEIGHTS } from '../src/audio/bands.js';
 import { makeNoteEvent, Role } from '../src/core/NoteEvent.js';
+import { Lane } from '../src/core/Casting.js';
 
 const DURATION = 180000;
 
@@ -65,6 +66,23 @@ test('the bar grid comes back with its times and indices', () => {
   assert.equal(out.barGrid[0].ms, 0);
   assert.equal(out.barGrid[5].ms, src.barGrid[5].ms);
   assert.equal(out.barGrid[5].index, 5);
+});
+
+test('cached bars retain their detected meter', () => {
+  const src = makeAnalysis();
+  src.barGrid = [{ ms: 120, tick: 0, numerator: 3, denominator: 4 },
+    { ms: 1620, tick: 4, numerator: 3, denominator: 4 }];
+  const out = unpackBundle(packBundle(src, { fingerprint: FP }));
+  assert.deepEqual(out.barGrid.map(({ numerator, denominator }) => [numerator, denominator]), [[3, 4], [3, 4]]);
+});
+
+test('cached notes keep their character casting', () => {
+  const src = makeAnalysis();
+  src.timeline[0].lane = Lane.MIDIO;
+  src.timeline[2].lane = Lane.BROSHI;
+  src.timeline[4].lane = Lane.MIDASUS;
+  const out = unpackBundle(packBundle(src, { fingerprint: FP }));
+  assert.deepEqual(out.timeline.slice(0, 5).map(({ lane }) => lane), ['MIDIO', null, 'BROSHI', null, 'MIDASUS']);
 });
 
 test('every note comes back with the fields the show reads', () => {
@@ -158,6 +176,12 @@ test('a corrupted payload returns null rather than throwing', () => {
   const packed = packBundle(makeAnalysis(), { fingerprint: FP });
   packed.curves = { rateHz: 50, n: 100, bands: null };
   assert.equal(unpackBundle(packed), null);
+});
+
+test('a truncated energy band forces fresh analysis', () => {
+  const packed = packBundle(makeAnalysis(), { fingerprint: FP });
+  packed.curves.bands[2] = '';
+  assert.ok(unpackBundle(packed) === null, 'a missing band cannot drive the world');
 });
 
 test('an analysis with no structure or notes still round-trips', () => {

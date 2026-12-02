@@ -182,25 +182,48 @@ export function fingerprintBuffer(buffer) {
 /**
  * A short, stable, printable name for a fingerprint sequence.
  *
- * This is an EXACT key -- the same decode of the same file always produces
- * it, and it is what a local cache looks up. It is deliberately not the
- * matching mechanism: two different rips of one master will differ in a small
- * fraction of their bits and therefore in this key. Matching those is
- * `bestAlignment`'s job, and a server would index the frames themselves.
+ * This identifies a sequence of acoustic frames. Variants of a recording can
+ * differ in a small fraction of their bits and use different keys, while
+ * `bestAlignment` can still match the sequences. Use `analysisCacheKey` when
+ * reusing results that depend on the exact decoded samples.
  */
 export function fingerprintKey(frames) {
-  // FNV-1a over the byte view, in two independent lanes so the printed key
-  // is 128 bits' worth of distinctness rather than 32.
-  let h1 = 0x811c9dc5, h2 = 0x01000193;
-  for (let i = 0; i < frames.length; i++) {
-    const v = frames[i];
-    h1 ^= v; h1 = Math.imul(h1, 0x01000193);
-    h2 = Math.imul(h2 ^ (v >>> 16), 0x85ebca6b);
-    h2 ^= h2 >>> 13;
+  const hash = { ...WORD_HASH_SEED };
+  hashWords(frames, hash, 16); // Preserve the acoustic key's original second lane.
+  return formatWordKey('fp1', hash, frames.length);
+}
+
+const WORD_HASH_SEED = { first: 0x811c9dc5, second: 0x01000193 };
+
+function hashWords(words, hash, shift = 0) {
+  let { first, second } = hash;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    first = Math.imul(first ^ word, 0x01000193);
+    second = Math.imul(second ^ (word >>> shift), 0x85ebca6b);
+    second ^= second >>> 13;
   }
-  const n = frames.length >>> 0;
+  hash.first = first;
+  hash.second = second;
+}
+
+function formatWordKey(prefix, { first, second }, length) {
   const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
-  return `fp1_${hex(h1)}${hex(h2)}${hex(n)}`;
+  return `${prefix}_${hex(first)}${hex(second)}${hex(length)}`;
+}
+
+/** Local analysis cache key from the decoded sample rate and every channel
+ *  in order. Integer views hash the Float32 PCM in place. */
+export function analysisCacheKey(buffer) {
+  const { length, numberOfChannels, sampleRate } = buffer;
+  const hash = { ...WORD_HASH_SEED };
+  hashWords(new Uint32Array(Float64Array.of(sampleRate).buffer), hash);
+  hashWords([length, numberOfChannels], hash);
+  for (let channel = 0; channel < numberOfChannels; channel++) {
+    const samples = buffer.getChannelData(channel);
+    hashWords(new Uint32Array(samples.buffer, samples.byteOffset, samples.length), hash);
+  }
+  return formatWordKey('pcm1', hash, length);
 }
 
 /** Population count of a 32-bit word. */

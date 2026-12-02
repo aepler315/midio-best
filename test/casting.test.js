@@ -99,6 +99,13 @@ test('delegateByStemActivity: the loudest lane-carrying stem at each moment owns
   assert.equal(reassigned, 2);
 });
 
+test('a short stem stops casting when its recording ends', () => {
+  const timeline = [{ tMs: 1500, role: Role.MELODY, lane: Lane.MIDASUS }];
+  const stems = [{ lane: Lane.MIDIO, env: new Float32Array(10).fill(0.5) }];
+  assert.equal(delegateByStemActivity(timeline, stems, 10), 0);
+  assert.equal(timeline[0].lane, Lane.MIDASUS);
+});
+
 test('laneCounts tallies stamped lanes', () => {
   const counts = laneCounts([
     { lane: Lane.MIDASUS }, { lane: Lane.MIDASUS }, { lane: Lane.BROSHI }, { lane: null }, {},

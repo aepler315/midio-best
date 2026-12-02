@@ -43,6 +43,13 @@ test('melodyPitchAt returns null on silence so callers keep their fallback', () 
   assert.equal(melodyPitchAt(features, 200), null);
 });
 
+test('melodyPitchAt keeps a lead fundamental when its second and third harmonics dominate', () => {
+  const mono = sine([220], 1.0, SR, 0.12);
+  const partials = sine([440, 660], 1.0);
+  for (let i = 0; i < mono.length; i++) mono[i] += partials[i];
+  assert.equal(melodyPitchAt(computePitchFeatures(mono, SR), 200), 57);
+});
+
 test('chromaHistogram of a C major triad peaks at C, E, G', () => {
   // C4, E4, G4
   const mono = sine([midiToHz(60), midiToHz(64), midiToHz(67)], 1.0);
@@ -67,6 +74,23 @@ test('estimateBassPitchAt recovers a 55Hz bass fundamental (A1 = MIDI 33)', () =
   const mono = sine([55], 0.5);
   const pitch = estimateBassPitchAt(mono, SR, 100);
   assert.ok(Math.abs(pitch - 33) <= 1, `expected ~33, got ${pitch}`);
+});
+
+test('estimateBassPitchAt finds a harmonic-rich low E at 96 kHz', () => {
+  const sr = 96000;
+  const hz = 41.2034446;
+  const mono = sine([hz], 0.5, sr, 0.08);
+  const partials = sine([2 * hz, 3 * hz], 0.5, sr);
+  for (let i = 0; i < mono.length; i++) mono[i] += partials[i];
+  assert.equal(estimateBassPitchAt(mono, sr, 100), 28);
+});
+
+test('estimateBassPitchAt rejects DC offset', () => {
+  assert.equal(estimateBassPitchAt(new Float32Array(SR).fill(0.2), SR, 100), null);
+});
+
+test('estimateBassPitchAt can analyze a sustained note in the final 30 ms', () => {
+  assert.equal(estimateBassPitchAt(sine([110], 1), SR, 970), 45);
 });
 
 test('estimateBassPitchAt returns null on silence and on white noise', () => {
