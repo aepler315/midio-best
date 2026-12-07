@@ -137,6 +137,47 @@ test('RippleFX.draw falls back to source-over compositing under reducedFlash', (
   assert.ok(!compositeOps.includes('lighter'), 'reducedFlash must not use additive compositing');
 });
 
+test('strong wakes follow terrain on both sides and shed the glow fill under reduced flash or perf pressure', () => {
+  const landingX = 1200;
+  const worldX = 1100;
+  const originX = 220;
+  const age = 140;
+  const groundField = { heightAt: (x) => 520 + (x - landingX) * 0.15 };
+
+  const draw = (particleMul, reducedFlash) => {
+    const fx = new RippleFX();
+    fx.trigger(landingX, 520, 1, particleMul);
+    fx.update(age);
+    const tips = [], gradients = [];
+    let fills = 0;
+    const ctx = {
+      save() {}, restore() {}, beginPath() {}, stroke() {}, moveTo() {}, ellipse() {},
+      lineTo(x, y) { tips.push([x, y]); },
+      quadraticCurveTo() {},
+      fill() { fills++; },
+      createLinearGradient() {
+        return { addColorStop: (_, color) => gradients.push(color) };
+      },
+    };
+    fx.draw(ctx, worldX, originX, reducedFlash, 800, { groundField, color: '#4a76be' });
+    return { tips, gradients, fills };
+  };
+
+  const normal = draw(1, false);
+  for (const direction of [-1, 1]) {
+    const dx = direction * groundPulseX(age, 1);
+    assert.deepEqual(normal.tips.find(([x]) => x === landingX - worldX + originX + dx), [
+      landingX - worldX + originX + dx, groundField.heightAt(landingX + dx) - 1,
+    ]);
+  }
+  assert.equal(normal.fills, 2);
+  assert.ok(normal.gradients.every((color) => color.startsWith('rgba(74,118,190,')));
+  const reduced = draw(1, true);
+  assert.equal(reduced.fills, 0);
+  assert.ok(reduced.gradients.every((color) => Number(color.slice(color.lastIndexOf(',') + 1, -1)) <= 0.4));
+  assert.equal(draw(0.6, false).fills, 0);
+});
+
 test('puffOffset: distance grows monotonically within life, rises then settles, finite', () => {
   let prevDist = -1;
   for (let age = 0; age <= PUFF_LIFE_MS; age += 40) {

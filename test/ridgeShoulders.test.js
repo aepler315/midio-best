@@ -102,3 +102,31 @@ test('omitting the light falls back to the original stripX coin-flip', () => {
     assert.equal(shoulderFacetSide(stripX, null, 100), expected);
   }
 });
+
+test('a simple shoulder follows its curved spur back to the peak and fades into the slope', () => {
+  const originalPath = globalThis.Path2D;
+  globalThis.Path2D = class {
+    constructor() { this.curve = null; }
+    moveTo() {}
+    lineTo() {}
+    closePath() {}
+    quadraticCurveTo(...coordinates) { this.curve = coordinates; }
+  };
+  try {
+    const pts = ridge([420, 400, 300, 370, 410, 430, 450]);
+    const fills = [];
+    const ctx = {
+      createLinearGradient() { return { stops: [], addColorStop(at, color) { this.stops.push([at, color]); } }; },
+      save() {}, restore() {}, beginPath() {}, moveTo() {}, quadraticCurveTo() {}, stroke() {},
+      fill(path) { fills.push({ path, stops: this.fillStyle.stops }); },
+    };
+    const manager = { _ridgePeaks: () => [{ i: 2, prominence: 100 }] };
+    BiomeManager.prototype._drawShoulders.call(manager, ctx, pts, 530, 1);
+    assert.equal(fills.length, 1);
+    assert.deepEqual(fills[0].path.curve.slice(-2), [pts[2].x, pts[2].y]);
+    assert.deepEqual(fills[0].stops.at(-1), [1, 'white']);
+  } finally {
+    if (originalPath === undefined) delete globalThis.Path2D;
+    else globalThis.Path2D = originalPath;
+  }
+});

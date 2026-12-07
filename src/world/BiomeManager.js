@@ -2,6 +2,7 @@ import {
   preloadTetonRange, tetonLayout, drawTetonMidrange, drawTetonMassif,
   drawLodgepoleSpur, clipAlpineLake, drawLakeReflection, drawTetonGround, drawTetonRefraction,
 } from '../render/TetonRange.js';
+import { drawAlpineSkyLight } from '../render/AlpineSkyLight.js';
 import { songprintTerrainProfile } from './SongprintTerrain.js';
 // Orchestrates the 8-layer parallax contract (spec §4.1.1), biome
 // scheduling via novelty-curve segmentation (§4.1.3), and gamma-correct
@@ -2017,11 +2018,22 @@ export class BiomeManager {
     }
 
     const skyCanvas = skyView?.stage ?? canvas;
+    const mandalaColor = this._rotated(this.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
+    const weather = this._songprintActive() ? this.weatherState : null;
+    const phase = this.tetonTerrain?.phase ?? ((this.tetonTerrain?.seed >>> 0) % 997) / 997;
+    const opening = this.openingGain * (1 - clamp01(this.unravel));
     if (skyView) {
       ctx.save();
       skyView.apply();
     }
-    this._drawSky(ctx, skyCanvas, A, B, t, dn.night);
+    this._drawSky(ctx, skyCanvas, A, B, t, dn.night, {
+      celestial, color: mandalaColor, night: dn.night, opening,
+      groove: this._danceSustain,
+      upperEnergy: (this._massifEqSmoothed[3] + this._massifEqSmoothed[4] + this._massifEqSmoothed[5]) / 3,
+      cloud: weather?.cloud01, storm: weather?.storm01,
+      auroraBias: (A.fx === 'aurora' ? 1 - t : 0) + (B.fx === 'aurora' ? t : 0),
+      phase, time: this.tSec, reducedFlash: this.reducedFlash, detail: phenomenaFull,
+    });
 
     // Planets + astral artifacts, behind everything else in the heavens --
     // purely atmospheric, first to go on the deepest perf rung.
@@ -2052,7 +2064,6 @@ export class BiomeManager {
     const skyA = styleDials(this.visualStyle).skyWireAlpha ?? 1;
     // Spirograph resonance mandala, centered on the celestial body so it
     // reads as the sun/moon itself resonating with the track.
-    const mandalaColor = this._rotated(this.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
     // Midasus's sky voyage and the ambient connect-the-dots constellations,
     // drawn HERE -- before the sun/moon rather than after -- for the same
     // reason the space ridge moved above: both are additive ('lighter')
@@ -2122,7 +2133,7 @@ export class BiomeManager {
     // Fog banks belong in the basin behind the exposed granite faces.
     this._drawFogBanks(ctx, canvas, layout.lakeY);
     drawTetonRefraction(ctx, layout, this._eqSmoothed,
-      mandalaColor, this.tSec, this._mirageRecipe, this.budget, this.reducedFlash);
+      mandalaColor, this.tSec, this._mirageRecipe, this.budget, this.reducedFlash, perf?.rimLightEnabled ?? true);
     drawTetonMassif(ctx, layout, dn.night);
     drawTetonMidrange(ctx, layout, dn.night);
 
@@ -2137,7 +2148,16 @@ export class BiomeManager {
     ctx.scale(1, waterScale);
     this._drawOcean(ctx, canvas, worldX, A, B, t, phenomenaFull, dn.night);
     ctx.restore();
-    drawLakeReflection(ctx, layout, dn.night);
+    drawLakeReflection(ctx, layout, dn.night, {
+      xFrac: celestialXFrac,
+      color: celestial.isMoon ? MOON_HALO_COLOR : mandalaColor,
+      visibility: opening * horizonFade(celestial.alt)
+        * (1 - 0.55 * clamp01(weather?.cloud01)) * (1 - 0.70 * clamp01(weather?.storm01))
+        * styleDials(this.visualStyle).oceanReflect,
+      energy: this._danceSustain,
+      time: this.tSec,
+      reducedFlash: this.reducedFlash,
+    });
     ctx.translate(0, layout.lakeY - canvas.height * OCEAN_HORIZON_FRAC * waterScale);
     ctx.scale(1, waterScale);
     this._drawOceanLife(ctx, canvas, worldX, A, B, t, phenomenaFull);
@@ -2782,7 +2802,7 @@ export class BiomeManager {
     ctx.restore();
   }
 
-  _drawSky(ctx, canvas, A, B, t, night = 0) {
+  _drawSky(ctx, canvas, A, B, t, night = 0, alpineSky = null) {
     const dials = styleDials(this.visualStyle);
     const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
     // Night + rendered both pull toward deep space so stars/ocean have a stage.
@@ -2820,7 +2840,7 @@ export class BiomeManager {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
 
-    if (A.fx === 'aurora' || B.fx === 'aurora') {
+    if (!alpineSky && (A.fx === 'aurora' || B.fx === 'aurora')) {
       const auroraAlpha = (A.fx === 'aurora' ? 1 - t : 0) + (B.fx === 'aurora' ? t : 0);
       if (auroraAlpha > 0.02) this._drawAurora(ctx, canvas, auroraAlpha);
     }
@@ -2895,11 +2915,12 @@ export class BiomeManager {
       ctx.restore();
     }
 
-    // Star backdrop last in the sky stack so it always reads as depth behind
-    // the world, not a faint garnish wiped by washes above it.
+    // The star field is distant. Local auroral light scatters over that plate
+    // and still sits behind the sun, moon, and Songprint weather.
     if (this.world?.kind !== 'abyssal' && this.world?.kind !== 'nave') {
       this._drawStarfield(ctx, canvas, A, B, t, night);
     }
+    if (alpineSky) drawAlpineSkyLight(ctx, canvas, alpineSky);
   }
 
   _drawRingSystem(ctx, canvas) {
@@ -3830,7 +3851,6 @@ export class BiomeManager {
     const presence = 1.28 * (dials.oceanPresence ?? 1);
     const lineMul = dials.oceanLineAlpha ?? 1;
     const bodyMul = dials.oceanBodyAlpha ?? 1;
-    const reflectMul = dials.oceanReflect ?? 1;
 
     const skyMid = this.lerpCache.get(A.sky[1], B.sky[1], t);
     const sil = this.lerpCache.get(A.silhouette, B.silhouette, t);
@@ -4038,43 +4058,7 @@ export class BiomeManager {
     ctx.fillRect(0, horizonY, canvas.width, sheenH);
 
     if (phenomenaFull) {
-      // Celestial reflection path: sun by day, cooler moon path at night.
-      const rx = this._songprintActive() && this._celestialFrame?.isMoon
-        ? canvas.width * clamp01(this.light.x / Math.max(1, this._celestialFrame.stageWidth)) : canvas.width * 0.78;
-      const glintH = (nearY - horizonY) * 0.98;
-      const shimmer = 5 * Math.sin(this.tSec * 1.1);
-      const glintCol = night > 0.45 ? this._rotated(MOON_HALO_COLOR) : cap;
-      const rGrad = ctx.createLinearGradient(rx, horizonY, rx, horizonY + glintH);
-      rGrad.addColorStop(0, `${glintCol}66`);
-      rGrad.addColorStop(0.25, `${glintCol}32`);
-      rGrad.addColorStop(0.65, `${glintCol}14`);
-      rGrad.addColorStop(1, `${glintCol}00`);
-      ctx.fillStyle = rGrad;
-      ctx.globalAlpha = (0.26 + 0.12 * night) * this.budget * reflectMul;
-      // Tapered column (wider at horizon, narrow toward near edge).
-      ctx.beginPath();
-      ctx.moveTo(rx - 10 + shimmer * 0.2, horizonY + glintH);
-      ctx.lineTo(rx - 48 + shimmer * 0.3, horizonY);
-      ctx.lineTo(rx + 48 + shimmer * 0.3, horizonY);
-      ctx.lineTo(rx + 10 + shimmer * 0.2, horizonY + glintH);
-      ctx.closePath();
-      ctx.fill();
-
-      // Secondary sparkle along the reflection path: soft dots only
-      // (1px-tall rects read as dashed glitch).
-      const sparkleN = 5;
-      ctx.fillStyle = glintCol;
-      for (let i = 0; i < sparkleN; i++) {
-        const u = (i + 0.5) / sparkleN;
-        const sy = horizonY + glintH * u;
-        const bob = Math.sin(this.tSec * 2.2 + i * 1.3) * 2;
-        ctx.globalAlpha = (0.08 + 0.10 * (1 - u)) * this.budget * (0.6 + 0.4 * bass);
-        ctx.beginPath();
-        ctx.arc(rx + bob, sy, 1.6 + 1.2 * (1 - u), 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Foam: soft flecks only.
+      // The water's celestial glints draw separately in uncompressed lake coordinates.
       ctx.fillStyle = cap;
       for (let i = 0; i < 9; i++) {
         const fx = ((i * 0.12 + worldX * 0.00008) % 1) * canvas.width;
@@ -5549,6 +5533,8 @@ export class BiomeManager {
       const s = shoulderFacetSide(p.stripX, lightX, p.x);
       const nearRun = drop * SHOULDER_NEAR_RUN * s;
       const farRun = drop * SHOULDER_FAR_RUN * -s;
+      const nearControlX = p.x + nearRun * 0.34;
+      const nearControlY = p.y + drop * 0.58;
       // Granite breaks along a series of offset slabs. Keep the same
       // buttress on its own face as the range scrolls and dances.
       const bend = 0.26 + 0.17 * Math.sin(p.stripX * 0.007);
@@ -5573,25 +5559,21 @@ export class BiomeManager {
       if (rib) {
         for (let j = rib.length - 1; j >= 0; j--) facet.lineTo(...rib[j]);
       } else {
-        facet.lineTo(p.x, footY);
+        facet.quadraticCurveTo(nearControlX, nearControlY, p.x, p.y);
       }
       facet.closePath();
       // Same multiply-occlusion treatment as the range body's own shade
       // pass above: an opaque gray under 'multiply' scales the surface
       // down rather than washing it toward black over top of it.
       {
-        const shadeStrength = alpha * SHOULDER_FACET_ALPHA;
+        const shadeStrength = alpha * SHOULDER_FACET_ALPHA * (granite ? 1 : 0.68);
         const sg = Math.max(0, Math.min(255, Math.round(255 * (1 - shadeStrength))));
         ctx.save();
         ctx.globalCompositeOperation = 'multiply';
-        if (granite) {
-          const shade = ctx.createLinearGradient(p.x, p.y, p.x + nearRun, footY);
-          shade.addColorStop(0, `rgb(${sg},${sg},${sg})`);
-          shade.addColorStop(1, 'white');
-          ctx.fillStyle = shade;
-        } else {
-          ctx.fillStyle = `rgb(${sg},${sg},${sg})`;
-        }
+        const shade = ctx.createLinearGradient(p.x, p.y, p.x + nearRun, footY);
+        shade.addColorStop(0, `rgb(${sg},${sg},${sg})`);
+        shade.addColorStop(1, 'white');
+        ctx.fillStyle = shade;
         ctx.fill(facet);
         ctx.restore();
       }
@@ -5613,7 +5595,7 @@ export class BiomeManager {
         for (const [x, y] of rib) ctx.lineTo(x, y);
         ctx.lineTo(p.x + nearRun, footY);
       } else {
-        ctx.quadraticCurveTo(p.x + nearRun * 0.34, p.y + drop * 0.58, p.x + nearRun, footY);
+        ctx.quadraticCurveTo(nearControlX, nearControlY, p.x + nearRun, footY);
       }
       ctx.stroke();
 

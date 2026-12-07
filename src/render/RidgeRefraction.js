@@ -1,4 +1,4 @@
-import { clamp01 } from '../utils/math.js';
+import { clamp01, lerp, smoothstep } from '../utils/math.js';
 import { hexToRgb } from '../utils/color.js';
 import { miragePresence01, mirageShimmerPx } from '../world/FataMorgana.js';
 
@@ -26,35 +26,61 @@ function skyline(image) {
   return crest;
 }
 
-// A low, broken band of alpenglow follows the playing spectrum. The actual
-// massif is painted over its base; only the few lifted pixels catch light.
-export function drawRidgeRefraction(ctx, image, layout, bands, color, time, recipe, strength, still) {
+function activityAt(bands, screenU) {
+  const index = screenU * (bands.length - 1);
+  const base = Math.floor(index);
+  return clamp01(lerp(bands[base], bands[Math.min(base + 1, bands.length - 1)], index - base));
+}
+
+// Light sweeps across exposed summits. The photo covers the lower half of
+// each stroke, leaving a thin bright edge and a short falloff into the air.
+export function drawRidgeRefraction(ctx, image, layout, bands, color, time, recipe, strength, still, softHalo = true) {
   if (!image || strength < 0.01 || !bands?.length) return;
   const crest = skyline(image);
   const { mountainX: x, mountainY: y, mountainW: w, mountainH: h, screenWidth } = layout;
   const { r, g, b } = hexToRgb(color);
-  const light = screenWidth > 0 ? ctx.createLinearGradient(0, 0, screenWidth, 0) : ctx.createLinearGradient(x, 0, x + w, 0);
-  for (let i = 0; i < bands.length; i++) {
-    const opacity = strength * 0.105 * clamp01(bands[i]) ** 1.5;
-    light.addColorStop(i / Math.max(1, bands.length - 1), `rgba(${r},${g},${b},${opacity})`);
+  const pale = still ? 0.24 : 0.34;
+  const litRgb = `${Math.round(lerp(r, 255, pale))},${Math.round(lerp(g, 249, pale))},${Math.round(lerp(b, 247, pale))}`;
+  const screenAt = (u) => screenWidth > 0 ? clamp01((x + u * w) / screenWidth) : u;
+  const light = ctx.createLinearGradient(x, 0, x + w, 0);
+  const phase = (recipe?.shimmerPhase ?? 0) + (still ? 0 : time * 0.58);
+  for (let i = 0; i <= 28; i++) {
+    const u = i / 28;
+    const screenU = screenAt(u);
+    const elevation = crest[Math.round(u * (crest.length - 1))];
+    const activity = activityAt(bands, screenU);
+    const summit = 1 - smoothstep(0.22, 0.51, elevation);
+    const sweep = smoothstep(0.04, 0.88, 0.5 + 0.5 * Math.sin(screenU * 16 - phase));
+    const opacity = Math.min(still ? 0.21 : 0.57,
+      strength * Math.sqrt(activity) * (0.028 + 0.72 * summit * (0.18 + 0.82 * sweep)));
+    light.addColorStop(u, `rgba(${litRgb},${opacity})`);
   }
-  const mirage = still ? 0 : miragePresence01(time);
+  const mirage = still || !recipe ? 0 : miragePresence01(time);
   ctx.save();
-  ctx.fillStyle = light;
+  ctx.strokeStyle = light;
+  ctx.lineJoin = ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(x, y + h);
   for (let i = 0; i < crest.length; i++) {
     const u = i / (crest.length - 1);
-    const screenU = screenWidth > 0 ? clamp01((x + u * w) / screenWidth) : u;
-    const band = screenU * (bands.length - 1);
-    const low = Math.floor(band);
-    const activity = bands[low] + (bands[Math.min(low + 1, bands.length - 1)] - bands[low]) * (band - low);
-    const shimmer = mirage * mirageShimmerPx(recipe, screenU, time, 1.3);
-    const lift = (still ? 0.003 : 0.008) * clamp01(activity) + shimmer * 0.001;
-    ctx.lineTo(x + u * w, y + (crest[i] - lift) * h);
+    const screenU = screenAt(u);
+    const activity = activityAt(bands, screenU);
+    const shimmer = mirage ? mirage * mirageShimmerPx(recipe, screenU, time, 0.8) : 0;
+    const lift = 0.9 + (still ? 0.6 : 2.2) * activity + shimmer;
+    const crestY = y + crest[i] * h - lift;
+    if (i === 0) ctx.moveTo(x, crestY);
+    else ctx.lineTo(x + u * w, crestY);
   }
-  ctx.lineTo(x + w, y + h);
-  ctx.closePath();
-  ctx.fill();
+  const alpha = ctx.globalAlpha;
+  if (softHalo && !still) {
+    ctx.globalAlpha = alpha * 0.14;
+    ctx.lineWidth = 9;
+    ctx.stroke();
+    ctx.globalAlpha = alpha * 0.29;
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+  }
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = still ? 1.35 : 1.9;
+  ctx.stroke();
   ctx.restore();
 }

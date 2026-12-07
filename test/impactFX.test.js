@@ -91,7 +91,7 @@ test('draw() caps flash-heavy alpha (crater, dust ring, ignition) when reducedFl
 
 test('draw() renders judgment rings from their own pool alongside landing rings', () => {
   const fx = new ImpactFX(1);
-  fx.trigger(0, 500, 0.3, null); // I <= 0.5 -- no star-polygon shockwave, isolating the two ring pools
+  fx.trigger(0, 500, 0.3, null);
   fx.judgment(0, 500, 'perfect');
   fx.step(0.01);
 
@@ -160,10 +160,25 @@ test("judgment() and sputter() motes are never biome-tinted, even after a colore
   fx.trigger(0, 500, 1, null, 1, '10,200,80');
   fx.step(1);
   fx.judgment(0, 500, 'perfect');
-  for (const m of fx.motes.active) assert.equal(m.color, null);
+  for (const m of fx.motes.active) {
+    assert.equal(m.color, null);
+    assert.equal(m.streak, 0);
+  }
   fx.step(1);
   fx.sputter(0, 500, 1, 1);
-  for (const m of fx.motes.active) assert.equal(m.color, null);
+  for (const m of fx.motes.active) {
+    assert.equal(m.color, null);
+    assert.equal(m.streak, 0);
+  }
+});
+
+test('strong landings throw long dust chips while soft landings keep short, round motes', () => {
+  const strong = new ImpactFX(3);
+  strong.trigger(0, 500, 1, null);
+  const soft = new ImpactFX(3);
+  soft.trigger(0, 500, 0.35, null);
+  assert.ok(strong.motes.active.some((m) => m.streak > 0.5));
+  assert.ok(soft.motes.active.every((m) => m.streak === 0));
 });
 
 test('draw() renders the crater gradient and dust motes in the tinted color', () => {
@@ -197,7 +212,7 @@ test('draw() culls craters, rings, motes, and splats/scars that have scrolled of
   const canvasWidth = 800;
 
   const near = new ImpactFX(1);
-  near.trigger(400, 500, 0.3, null); // I <= 0.5 -- no star-polygon shockwave
+  near.trigger(400, 500, 0.3, null);
   near.splat(400, 500);
   near.step(0.01);
 
