@@ -1,29 +1,24 @@
-# Drop your SoundFonts here
+# SoundFont assets
 
-Put any `.sf2` or `.zip` (containing `.sf2` files) in this folder and refresh
-the page — `tools/serve.js` exposes a `GET /soundfonts/` manifest that the
-app fetches automatically on boot, so your fonts load with **zero clicks**:
-no file picker, no directory-permission prompt.
+This folder is the source for SoundFont discovery in the root Super Maudio
+World app. It accepts `.sf2` files and `.zip` archives containing `.sf2` files.
+Put each file directly in `soundfonts/`.
 
-```
+```text
 soundfonts/
   MyOrchestra.sf2
   RetroSynths.zip
 ```
 
-Once at least one font loads, the font name pill at the bottom of the
-screen shows the active font — click it (or press **F**) to open a popup
-listing every loaded SoundFont. Click a row to make it active, or click the
-**×** on a font to hide it (excluded from the rotation, but never deleted).
-Hidden fonts come back through the **settings gear** (top-right of the HUD)
-or the popup's **Hidden (n)** link. Hover the pill to keep it open, or move
-the mouse during play to bring it back.
+| Server | How the app finds fonts |
+| --- | --- |
+| `npm start` | The local server lists matching files at `/soundfonts/manifest.json` when requested. Refresh the page after adding files. |
+| `npm run build` | The build copies matching files to `_site/soundfonts/` and writes `_site/soundfonts/manifest.json`. Rebuild after changing the source folder. |
 
-You can still load fonts manually instead (or in addition) with the
-**Load .sf2 / .zip**, **Folder**, and **Open directory…** controls on the
-title screen — useful for one-off fonts you don't want to leave on disk, or
-when this folder isn't reachable (e.g. you're serving the app from
-somewhere other than `tools/serve.js`).
+The loader fetches the manifest in the background after Web Audio starts.
+The current player outputs the uploaded recording or mixed stems, so loading
+a SoundFont does not change the sound of those tracks. The app's file picker
+is for music recordings.
 
-Your own `.sf2`/`.zip` files are gitignored — drop as many as you like, they
-will never get committed.
+Local `.sf2` and `.zip` files are gitignored. A static build copies matching
+files present on the build machine as public assets.
