@@ -90,7 +90,7 @@ export function tetonLayout({ width, height }, groundY, worldX, swell = 0, profi
   const mountainY = height * 0.37 - mountainH * 0.054 - clamp01(swell) * height * 0.003;
   const midW = Math.max(1, width * 1.24, height * 2.05) * (0.95 + 0.1 * relief);
   const midH = midW / 3;
-  const midY = lakeY - midH * 0.70;
+  const midY = lakeY - midH * 0.65;
   const treeW = Math.max(1, width * 1.42, height * 2.48);
   const treeH = treeW / 3;
   const treeY = groundY - height * 0.26 - treeH * 0.5;
@@ -125,7 +125,7 @@ function blendPixel(input, left, right, output, at, t) {
 }
 
 function preparePanorama(image, filename) {
-  const width = Math.min(filename === MASSIF ? 1536 : 900, image.naturalWidth);
+  const width = Math.min(filename === MIDRANGE ? 1280 : 1536, image.naturalWidth);
   const height = Math.max(1, Math.round(width * image.naturalHeight / image.naturalWidth));
   const ctx = surface(width, height).getContext('2d', { willReadFrequently: true });
   ctx.drawImage(image, 0, 0, width, height);
@@ -170,7 +170,8 @@ function panoramaVariant(image, filename, variant) {
     const from = crest[x];
     const edge = smoothstep(0.08, 0.26, u) * (1 - smoothstep(0.74, 0.92, u));
     const target = filename === MASSIF ? tetonSoutheastCrest(u) : null;
-    const geographic = target == null ? from : lerp(from, target * lastRow, 0.86 * edge);
+    // Let the measured skyline guide the photo without pinching its broad granite faces.
+    const geographic = target == null ? from : lerp(from, target * lastRow, 0.32 * edge);
     const preserveSummits = filename === MASSIF ? 1 - 0.84 * smoothstep(0.13, 0.25, u) * (1 - smoothstep(0.62, 0.72, u)) : 1;
     const variation = lift * lastRow * edge * preserveSummits * (0.052 + 0.038 * Math.cos(u * 10));
     const to = clamp(geographic + variation, 1, lastRow - 1);

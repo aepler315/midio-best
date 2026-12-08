@@ -372,3 +372,16 @@ test('custom world inherits best base world kind', () => {
     `custom base ${world.baseId} !== top ranked ${ranked[0].id}`);
   assert.equal(world.kind, ranked[0].kind);
 });
+
+test('an explicit Alpine base keeps the custom song palette', () => {
+  const features = WORLD_CASES.understory.win;
+  const data = { durationMs: 15000, bpm: 110, structure: { labels: ['A', 'B'] } };
+  assert.equal(buildCustomWorld(features, data).world.kind, 'overgrowth');
+
+  const { world, proof } = buildCustomWorld(features, data, { baseId: 'alpine' });
+  assert.equal(world.kind, 'alpine');
+  assert.equal(world.baseId, 'alpine');
+  assert.equal(proof.score, 100);
+  assert.ok(proof.dna.sections > 0);
+  assert.notEqual(world.palettes, getWorld('alpine').palettes);
+});

@@ -98,6 +98,7 @@ import {
 import { LightningFX } from './Lightning.js';
 import { MeteorShowerFX } from './MeteorShower.js';
 import { LightRig } from './LightRig.js';
+import { StageAtmosphere } from '../render/StageAtmosphere.js';
 import { hazeAlpha, hazeWarmMix, HAZE_WARM_COLOR, HAZE_EPS, hazeScatter } from './DepthHaze.js';
 import { PERSONALITY } from './BiomePersonality.js';
 import { isRendered, styleDials, shiftLightness, ensureContrast, ensureMinLightness } from '../render/VisualStyle.js';
@@ -748,6 +749,7 @@ export class BiomeManager {
     // _drawMirage).
     this._mirageRecipe = mirageRecipe(hashSeed(`${songSeed}:mirage`));
     this.lightRig = new LightRig(songSeed);
+    this.stageAtmosphere = new StageAtmosphere(songSeed);
     // Concert beams anchor toward Midio on a drop; sane defaults so a
     // trigger before the first Simulation-set value still points somewhere
     // reasonable rather than at (0,0).
@@ -818,6 +820,7 @@ export class BiomeManager {
         this._pylonFlash = 1;
         this._danceKickMs = evt.tMs;
         this._danceKickAmp = 0.4 + 0.6 * evt.vel;
+        this.stageAtmosphere.onKick(evt.tMs, evt.vel);
         this.mandala.kick();
         this.swarm.kick(evt.vel);
         this.ribbon.kick();
@@ -2123,6 +2126,15 @@ export class BiomeManager {
     const motion = this.reducedFlash ? 0.25 : 1;
     const landscapeX = this._landscapeX;
     const layout = tetonLayout(canvas, this._zoomedGroundY(canvas), landscapeX, this._danceSustain * motion, this.tetonTerrain);
+    const { r, g, b } = hexToRgb(mandalaColor);
+    const stageAir = perf?.retro ? null : {
+      timeMs: this.tSec * 1000,
+      hue: rgbToHsl(r, g, b).h,
+      gain: clamp01((0.60 + 0.40 * dn.night) * this.openingGain * (1 - this.unravel)),
+      reducedFlash: this.reducedFlash,
+      fullEffects: phenomenaFull,
+    };
+    if (stageAir) this.stageAtmosphere.drawBeams(ctx, canvas, layout.lakeY, stageAir);
     const tint = ensureContrast(this._rotated(this.lerpCache.get(A.silhouette, B.silhouette, t)), skyHorizonNight, 0.14);
     const farKick = ridgeKickEnv(this.tSec * 1000 - this._danceKickMs - DANCE_LAYERS.L2.delaySec * 1000) * this._danceKickAmp;
     if (phenomenaFull) this.farVignettes.draw(ctx, canvas, worldX, {
@@ -2162,6 +2174,7 @@ export class BiomeManager {
     ctx.scale(1, waterScale);
     this._drawOceanLife(ctx, canvas, worldX, A, B, t, phenomenaFull);
     ctx.restore();
+    if (stageAir) this.stageAtmosphere.drawBasinMist(ctx, canvas, layout.lakeY, stageAir);
 
     // Ambient particle field lives roughly at mid-depth. The Unraveling:
     // particle hues converge toward the biome's own halo color as the
@@ -2705,6 +2718,8 @@ export class BiomeManager {
       this.groundScatter.draw(ctx, canvas, worldX, {
         groundY: this.groundY,
         kick,
+        light: this.light,
+        reducedFlash: this.reducedFlash,
         ratio: CodaDirector.delaminateRatio(SCATTER_RATIO, this.unravel),
         // Rides the ambient light budget like every other decorative layer,
         // so a quiet section quiets the ground too instead of leaving grit
