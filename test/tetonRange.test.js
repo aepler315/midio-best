@@ -74,8 +74,8 @@ test('the reflected southeast skyline uses the same adjacent tiles and responds 
   });
   globalThis.Image = class {
     complete = true;
-    naturalWidth = 192;
-    naturalHeight = 64;
+    get naturalWidth() { return this.filename === 'teton-massif.webp' ? 192 : 1200; }
+    get naturalHeight() { return this.naturalWidth / 3; }
     set src(value) {
       this.filename = value.split('/').pop();
       requested.push(this.filename);
@@ -138,7 +138,8 @@ test('the reflected southeast skyline uses the same adjacent tiles and responds 
     }
     return hero.height;
   };
-  assert.ok(crest(0.385) + 8 < crest(0.20), 'Grand rises above Middle Teton');
+  assert.ok(crest(0.385) >= hero.height * 0.34, 'the geographic crest only nudges the photographed ridge');
+  assert.ok(crest(0.385) + 4 < crest(0.20), 'Grand rises above Middle Teton');
   assert.ok(crest(0.477) + 2 < crest(0.54), 'Owen rises before the Teewinot saddle');
   assert.ok(crest(0.60) + 2 < crest(0.54), 'Teewinot rises on the other side of the saddle');
 
@@ -149,11 +150,13 @@ test('the reflected southeast skyline uses the same adjacent tiles and responds 
   exposure.length = 0;
   drawLodgepoleSpur(ctx, layout);
   assert.equal(exposure.length, layout.woodland.tiles.length);
+  assert.ok(exposure.every(({ args }) => args[0].width === 1200), 'woodland keeps its tree detail');
 
   exposure.length = 0;
   drawTetonMidrange(ctx, layout, 1);
   assert.equal(exposure.length, 2 * layout.midrange.tiles.length);
   assert.equal(exposure[0].args[2], layout.midrange.tiles[0].y);
+  assert.equal(exposure[0].args[0].width, 1200, 'the midrange keeps its rock texture');
 
   exposure.length = 0;
   const ridgePath = {};

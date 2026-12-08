@@ -271,15 +271,14 @@ function buildOptimalPrefer(features) {
  * plus timeline/barGrid on the MIDI path) — it drives palette synthesis.
  * Score-affecting fields (channels/affinity/prefer/comfort) are built from
  * `features` alone, same as before: palette generation never touches the
- * 100% proof.
+ * 100% proof. The caller can pin the base landscape with `baseId`.
  */
-export function buildCustomWorld(features, data = null) {
+export function buildCustomWorld(features, data = null, { baseId } = {}) {
   const feat = features && typeof features.drive === 'number'
     ? features
     : extractWatchFeatures(features || {});
 
-  const ranked = scoreWorlds(feat);
-  const base = getWorld(ranked[0].id);
+  const base = getWorld(baseId ?? scoreWorlds(feat)[0].id);
 
   const channels = buildOptimalChannels(feat);
   const affinity = buildOptimalAffinity(feat);

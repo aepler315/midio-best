@@ -823,14 +823,15 @@ function offerWorldsThenStart(data, extra = {}) {
       analysis: data.analysis,
       structure: data.structure,
     });
-    const { world, proof } = buildCustomWorld(features, data);
+    // Midio Best keeps the Teton landscape while each song supplies its own palette and effects.
+    const { world, proof } = buildCustomWorld(features, data, { baseId: DEFAULT_WORLD_ID });
     setCustomWorld(world);
     console.log('[custom world] %s (base: %s) score: %d proof:', world.kind, world.baseId, proof.score, proof);
     confirmWorld(world.id);
   } catch (err) {
     console.error('[world score]', err);
     pendingWorldStart = { data, extra };
-    confirmWorld(data.worldId || lastWorldId || DEFAULT_WORLD_ID);
+    confirmWorld(data.worldId || DEFAULT_WORLD_ID);
   }
 }
 
@@ -1894,12 +1895,13 @@ function titleFrame(tRaf) {
   }
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  titleBackdrop.draw(ctx, tRaf / 1000);
+  const preset = readStagePreset();
+  titleBackdrop.draw(ctx, tRaf / 1000, { reducedFlash, minimalEffects: isRetroPreset(preset) });
   // 8-bit intensive quantizes the title screen too. The song path runs this
   // from Renderer.draw(); doing it here as well means choosing the mode
   // visibly does something on the screen you choose it from, instead of
   // looking inert until a song starts.
-  if (isPalettePreset(readStagePreset())) quantizeCanvas(ctx, canvas);
+  if (isPalettePreset(preset)) quantizeCanvas(ctx, canvas);
   titleRafHandle = requestAnimationFrame(titleFrame);
 }
 
@@ -1939,6 +1941,7 @@ function seekSong(ms) {
   // position already spent (see CueDirector.seekTo).
   sim.cues?.seekTo(t);
   sim.weather.seekTo();
+  sim.biomes?.stageAtmosphere.reset();
   simTime = t;
   lastNowMs = t;
   acc = 0;

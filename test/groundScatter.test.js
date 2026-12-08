@@ -55,6 +55,17 @@ test('the band is populated across the whole screen, not clumped', () => {
   }
 });
 
+test('the foreground keeps both near and far debris late in a long track', () => {
+  for (const worldX of [54000, 180000]) {
+    const props = visibleScatter({ ...BASE, worldX });
+    for (const onPlane of [(p) => p.depth01 < 0.25, (p) => p.depth01 > 0.75]) {
+      const plane = props.filter(onPlane);
+      assert.ok(plane.some((p) => p.x >= 0 && p.x < BASE.canvasW / 3));
+      assert.ok(plane.some((p) => p.x > BASE.canvasW * 2 / 3 && p.x <= BASE.canvasW));
+    }
+  }
+});
+
 test('props stay inside the band, below the terrain surface', () => {
   for (const worldX of [0, 137, 4021, -880]) {
     for (const p of visibleScatter({ ...BASE, worldX })) {
