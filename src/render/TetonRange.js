@@ -233,14 +233,14 @@ export function drawLodgepoleSpur(ctx, layout, night = 0) {
   drawTiles(ctx, WOODLAND, layout.woodland.tiles, 0.58 * clamp01(night));
 }
 
-export function drawTetonRefraction(ctx, layout, bands, color, time, recipe, strength, still) {
+export function drawTetonRefraction(ctx, layout, bands, color, time, recipe, strength, still, softHalo = true) {
   const source = readyPlate(MASSIF);
   if (!source || strength < 0.01) return;
   for (const { x, y, width, height, variant } of layout.massif.tiles) {
     const tile = panoramaVariant(source, MASSIF, variant);
     drawRidgeRefraction(ctx, tile, {
       mountainX: x, mountainY: y, mountainW: width, mountainH: height, screenWidth: layout.width,
-    }, bands, color, time, recipe, strength, still);
+    }, bands, color, time, recipe, strength, still, softHalo);
   }
 }
 
@@ -258,7 +258,9 @@ export function clipAlpineLake(ctx, canvas, layout) {
   ctx.clip();
 }
 
-export function drawLakeReflection(ctx, layout, night) {
+export function drawLakeReflection(ctx, layout, night, {
+  xFrac, color, visibility = 0, energy = 0, time = 0, reducedFlash = false,
+} = {}) {
   // The lake reflects the same tiles, geometry and travel as the skyline.
   const plane = layout.lakeY + layout.mountainH * 0.012;
   ctx.save();
@@ -266,6 +268,44 @@ export function drawLakeReflection(ctx, layout, night) {
   ctx.scale(1, -0.36);
   ctx.globalAlpha *= 0.24 + 0.08 * clamp01(night);
   drawTiles(ctx, MASSIF, layout.massif.tiles, 0, true);
+  ctx.restore();
+
+  if (!Number.isFinite(xFrac) || !color || visibility <= 0.02) return;
+  const x = clamp01(xFrac) * layout.width;
+  const spread = Math.min(85, layout.width * 0.065);
+  const timePhase = reducedFlash ? 0 : time * 0.85;
+  const gain = clamp01(visibility) * (0.16 + (reducedFlash ? 0.065 : 0.29) * clamp01(energy));
+  const reflection = ctx.createLinearGradient(x - spread, 0, x + spread, 0);
+  reflection.addColorStop(0, `${color}00`);
+  reflection.addColorStop(0.32, `${color}91`);
+  reflection.addColorStop(0.5, color);
+  reflection.addColorStop(0.68, `${color}91`);
+  reflection.addColorStop(1, `${color}00`);
+
+  // Broken wave crests scatter the same light as the sky. The slow bass
+  // envelope widens their luster; the underlying skyline stays continuous.
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.strokeStyle = reflection;
+  ctx.lineCap = 'round';
+  const alpha = ctx.globalAlpha;
+  for (let i = 0; i < 9; i++) {
+    const u = (i + 0.5) / 9;
+    const y = layout.lakeY + layout.mountainH * (0.034 + 0.19 * u ** 1.52);
+    const phase = i * 2.37;
+    const drift = Math.sin(phase + timePhase);
+    const center = x + spread * (0.08 + 0.25 * u) * drift;
+    const reach = spread * (0.20 + 0.73 * u) * (0.78 + 0.22 * Math.sin(phase - timePhase));
+    const separation = reach * (0.18 + 0.15 * Math.sin(phase + 1));
+    ctx.globalAlpha = alpha * gain * (1 - 0.74 * u) * (0.76 + 0.24 * Math.cos(phase - timePhase));
+    ctx.lineWidth = 0.9 + 1.15 * u;
+    ctx.beginPath();
+    ctx.moveTo(center - reach, y);
+    ctx.lineTo(center - separation, y + 0.4);
+    ctx.moveTo(center + separation * 0.65, y + 0.65);
+    ctx.lineTo(center + reach * 0.75, y + 0.3);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 

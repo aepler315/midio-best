@@ -300,13 +300,14 @@ export class ParticleField {
     // every frame, for whatever world happens to hold an empty field. It
     // only surfaced under lighting, because that is the first branch that
     // dereferences the particle.
-    if (this.particles.length === 0) return;
+    const fieldAlpha = ctx.globalAlpha ?? 1;
+    if (this.particles.length === 0 || fieldAlpha <= 0) return;
     ctx.save();
     const n = Math.max(1, Math.ceil(this.particles.length * Math.min(1, mul)));
     for (let idx = 0; idx < n; idx++) {
       const p = this.particles[idx];
       const boost = lighting ? particleLightAmount(lights, p.x, p.y) : 0;
-      const setAlpha = (a) => { ctx.globalAlpha = boost ? clamp01(a + boost) : a; };
+      const setAlpha = (a) => { ctx.globalAlpha = fieldAlpha * clamp01(a + boost); };
       switch (this.kind) {
         case 'fireflies':
         case 'pollen':

@@ -3,7 +3,7 @@
 // Positions are stored in world-space so short-lived bursts stay glued to
 // the ground point where they were spawned as the world scrolls under them.
 import { ObjectPool } from '../utils/ObjectPool.js';
-import { clamp, mulberry32 } from '../utils/math.js';
+import { clamp, mulberry32, smoothstep } from '../utils/math.js';
 import { capFlashAlpha, flashCompositeOp } from '../ui/Accessibility.js';
 
 export class ImpactFX {
@@ -22,7 +22,6 @@ export class ImpactFX {
     this.rings = new ObjectPool(ringFactory, ringInit, 16);
     this.judgmentRings = new ObjectPool(ringFactory, ringInit, 16);
     this.motes = new ObjectPool(() => ({}), (o, i) => Object.assign(o, i, { age: 0 }), 400);
-    this.polyRings = new ObjectPool(() => ({}), (o, i) => Object.assign(o, i, { age: 0 }), 8);
     this.splats = new ObjectPool(() => ({}), (o, i) => Object.assign(o, i, { age: 0 }), 20);
     this.ignitions = new ObjectPool(() => ({}), (o, i) => Object.assign(o, i, { age: 0 }), 8);
     this.scars = []; // small list, capped manually — decals persist seconds, not worth pooling
@@ -47,42 +46,30 @@ export class ImpactFX {
   trigger(worldX, groundY, I, camera, particleMul = 1, color = null) {
     const rand = this.rand;
 
-    this.craters.spawn({ wx: worldX, y: groundY, R: 14 + 66 * I, alpha: 0.85 * I, life: 0.12, color });
+    this.craters.spawn({ wx: worldX, y: groundY, R: 14 + 66 * I, alpha: 0.56 * I, life: 0.15, color });
 
-    // color: null — the dust ring itself is never biome-tinted (only the
-    // crater/motes are); explicit since ObjectPool objects keep old fields
-    // across reuse.
-    const ring = this.rings.spawn({ wx: worldX, y: groundY, Rd: 40 + 120 * I, tau: 0.09, life: 0.42, color: null });
+    const ring = this.rings.spawn({ wx: worldX, y: groundY, Rd: 40 + 120 * I, tau: 0.09, life: 0.42, color, I });
     if (ring) for (let i = 0; i < 24; i++) ring.jitter[i] = (rand() * 2 - 1) * 4 * I;
 
-    const n = Math.round((6 + 18 * I) * particleMul);
+    const weight = smoothstep(0.62, 0.95, I);
+    const n = Math.round((4 + 16 * I) * particleMul);
     for (let i = 0; i < n; i++) {
       const theta = (rand() * 2 - 1) * (35 * Math.PI / 180);
       const dir = rand() < 0.5 ? -1 : 1;
       const speed = 60 + 160 * I * rand();
+      // Fast dust chips skim outward with the impulse. Soft landings keep
+      // round motes, and only the fastest chips draw a tapered tail.
+      const streak = weight * smoothstep(125, 195, speed);
       this.motes.spawn({
         wx: worldX, y: groundY,
-        vx: Math.cos(theta) * speed * dir,
+        vx: Math.cos(theta) * speed * dir * (1 + 0.28 * streak),
         vy: -Math.abs(Math.sin(theta) * speed) - 20,
-        size: 3, life: 0.26 + 0.16 * rand(), color,
+        size: 2.2 + 0.8 * I, life: 0.26 + 0.16 * rand() + 0.09 * streak, color, streak,
       });
     }
 
     this.scars.push({ wx: worldX, y: groundY, width: 20 + 40 * I, age: 0, maxAge: 4 });
     if (this.scars.length > 60) this.scars.shift();
-
-    // Hard landings additionally throw a rotating star polygon -- crisp
-    // geometry cutting through the soft dust ring.
-    if (I > 0.5) {
-      this.polyRings.spawn({
-        wx: worldX, y: groundY,
-        n: 5 + Math.floor(rand() * 3), // pentagram / hexagram / heptagram
-        Rd: 90 + 160 * I,
-        spin: (rand() < 0.5 ? -1 : 1) * (1.5 + 2 * rand()),
-        rot0: rand() * Math.PI * 2,
-        star: 0.55, tau: 0.12, life: 0.5, I,
-      });
-    }
 
     if (camera) camera.shake(5.5 * I);
   }
@@ -133,7 +120,7 @@ export class ImpactFX {
         y: groundY - (style.up ? 6 : 46),
         vx: (rand() * 2 - 1) * 50,
         vy: style.up ? -70 - rand() * 90 : 10 + rand() * 30,
-        size: 2.2, life: 0.3 + 0.2 * rand(), color: null, // never biome-tinted -- the ring alone carries the verdict
+        size: 2.2, life: 0.3 + 0.2 * rand(), color: null, streak: 0,
       });
     }
   }
@@ -150,7 +137,7 @@ export class ImpactFX {
       this.motes.spawn({
         wx: worldX + (rand() * 2 - 1) * 10, y: groundY,
         vx: (rand() * 2 - 1) * 20, vy: -20 - rand() * 20,
-        size: 1.5, life: 0.15 + 0.1 * rand(), color: null,
+        size: 1.5, life: 0.15 + 0.1 * rand(), color: null, streak: 0,
       });
     }
   }
@@ -159,7 +146,6 @@ export class ImpactFX {
     this.craters.step(dtSec, (o, dt) => { o.age += dt; return o.age < o.life; });
     this.rings.step(dtSec, (o, dt) => { o.age += dt; return o.age < o.life; });
     this.judgmentRings.step(dtSec, (o, dt) => { o.age += dt; return o.age < o.life; });
-    this.polyRings.step(dtSec, (o, dt) => { o.age += dt; return o.age < o.life; });
     this.splats.step(dtSec, (o, dt) => { o.age += dt; return o.age < o.life; });
     this.ignitions.step(dtSec, (o, dt) => { o.age += dt; return o.age < o.life; });
     this.motes.step(dtSec, (o, dt) => {
@@ -215,6 +201,7 @@ export class ImpactFX {
       const a = capFlashAlpha(c.alpha * (1 - t), reducedFlash);
       const rgb = c.color || '255,240,200';
       g.addColorStop(0, `rgba(${rgb},${a})`);
+      g.addColorStop(0.48, `rgba(${rgb},${a * 0.46})`);
       g.addColorStop(1, `rgba(${rgb},0)`);
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -222,52 +209,31 @@ export class ImpactFX {
       ctx.fill();
     }
 
-    // Landing dust rings and judgment rings are drawn from separate pools
-    // (see the constructor) but render identically, so both pools feed the
-    // same loop here.
-    for (const r of [...this.rings.active, ...this.judgmentRings.active]) {
-      const x = toScreen(r.wx);
-      if (!inView(x, r.Rd)) continue;
-      const t = r.age / r.life;
-      const radius = r.Rd * (1 - Math.exp(-r.age / r.tau));
-      const alpha = capFlashAlpha(Math.pow(1 - t, 2), reducedFlash);
-      ctx.strokeStyle = `rgba(${r.color || '255,255,255'},${0.7 * alpha})`;
-      ctx.lineWidth = Math.max(0.5, 3 * (1 - t));
-      ctx.beginPath();
-      for (let i = 0; i <= 24; i++) {
-        const ang = (i / 24) * Math.PI * 2;
-        const rad = radius + r.jitter[i % 24];
-        const px = x + Math.cos(ang) * rad;
-        const py = r.y + Math.sin(ang) * rad * 0.35;
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    // Judgment still has the brighter, elevated ring. The landing ring
+    // stays low and takes its color from the surface the performer hit.
+    for (let layer = 0; layer < 2; layer++) {
+      const dust = layer === 0;
+      const rings = dust ? this.rings.active : this.judgmentRings.active;
+      for (const r of rings) {
+        const x = toScreen(r.wx);
+        if (!inView(x, r.Rd + 4)) continue;
+        const fade = 1 - r.age / r.life;
+        const radius = r.Rd * (1 - Math.exp(-r.age / r.tau));
+        const alpha = dust
+          ? capFlashAlpha(fade ** 2 * (0.18 + 0.24 * r.I), reducedFlash)
+          : 0.7 * capFlashAlpha(fade ** 2, reducedFlash);
+        ctx.strokeStyle = `rgba(${r.color || '255,240,200'},${alpha})`;
+        ctx.lineWidth = Math.max(0.5, (dust ? 2 : 3) * fade);
+        ctx.beginPath();
+        for (let i = 0; i <= 24; i++) {
+          const ang = (i / 24) * Math.PI * 2;
+          const rad = radius + r.jitter[i % 24];
+          const px = x + Math.cos(ang) * rad;
+          const py = r.y + Math.sin(ang) * rad * (dust ? 0.23 : 0.35);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
-    }
-
-    // Star-polygon shockwaves: 2n vertices alternating outer/inner radius,
-    // spinning as they expand, spikes rippling with a 3-lobe wobble --
-    // same ground-plane perspective squash as the dust ring above.
-    for (const p of this.polyRings.active) {
-      const x = toScreen(p.wx);
-      if (!inView(x, p.Rd)) continue;
-      const t = p.age / p.life;
-      const envelope = p.Rd * (1 - Math.exp(-p.age / p.tau));
-      const alpha = capFlashAlpha(Math.pow(1 - t, 2) * 0.55 * p.I, reducedFlash);
-      const rot = p.rot0 + p.spin * p.age;
-      ctx.strokeStyle = `rgba(255,235,170,${alpha})`;
-      ctx.lineWidth = Math.max(0.5, 2.2 * (1 - t));
-      ctx.beginPath();
-      const verts = p.n * 2;
-      for (let i = 0; i <= verts; i++) {
-        const ang = rot + (i / verts) * Math.PI * 2;
-        const spike = i % 2 === 0 ? 1 : p.star;
-        const wobble = 1 + 0.08 * Math.sin(3 * ang + 12 * p.age);
-        const rad = envelope * spike * wobble;
-        const px = x + Math.cos(ang) * rad;
-        const py = p.y + Math.sin(ang) * rad * 0.35;
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
     }
 
     ctx.save();
@@ -288,14 +254,21 @@ export class ImpactFX {
 
     for (const m of this.motes.active) {
       const x = toScreen(m.wx);
-      if (!inView(x, 6)) continue; // motes are small and never drift far
       const t = m.age / m.life;
       const size = m.size * (1 - t);
-      if (size <= 0) continue;
+      const tail = m.streak * Math.min(0.09, m.age) * (1 - t);
+      if (size <= 0 || !inView(x, size + Math.abs(m.vx * tail))) continue;
       ctx.fillStyle = `rgba(${m.color || '230,220,200'},0.9)`;
-      ctx.globalAlpha = 1 - t;
+      ctx.globalAlpha = capFlashAlpha(1 - t, reducedFlash);
       ctx.beginPath();
-      ctx.arc(x, m.y, size, 0, Math.PI * 2);
+      if (Math.abs(m.vx * tail) > 3) {
+        ctx.moveTo(x + Math.sign(m.vx) * size, m.y);
+        ctx.lineTo(x, m.y - size * 0.65);
+        ctx.lineTo(x - m.vx * tail, m.y - m.vy * tail);
+        ctx.lineTo(x, m.y + size * 0.65);
+      } else {
+        ctx.arc(x, m.y, size, 0, Math.PI * 2);
+      }
       ctx.fill();
     }
     ctx.globalAlpha = 1;

@@ -1,11 +1,10 @@
-// A satisfying outward ripple on every Midio landing: a few staggered rings
-// expanding across the ground plane plus a pair of bright pulses sliding
-// out along the ground line, both scaled by landing intensity I (0..1).
-// Same perspective-squash convention as ImpactFX (ry = 0.28*rx) and the
-// same pooled/world-space pattern (positions in world-x, screen-mapped at
-// draw time via worldX/originX).
+// Staggered echoes expand from each landing and two light wakes travel
+// along the ground, with a brighter crest on strong impacts.
+// Like ImpactFX, the rings are flattened against the ground and their
+// pooled positions stay fixed in world space as the camera scrolls.
 import { ObjectPool } from '../utils/ObjectPool.js';
-import { clamp01 } from '../utils/math.js';
+import { clamp01, smoothstep } from '../utils/math.js';
+import { hexToRgb } from '../utils/color.js';
 import { capFlashAlpha, flashCompositeOp } from '../ui/Accessibility.js';
 
 export const RIPPLE_RINGS = 3;
@@ -75,7 +74,7 @@ export class RippleFX {
     for (let i = 0; i < ringCount; i++) {
       this.rings.spawn({ wx: worldX, y: groundY, I, delayMs: i * RIPPLE_RING_STAGGER_MS, age: -i * RIPPLE_RING_STAGGER_MS });
     }
-    this.pulses.spawn({ wx: worldX, y: groundY, I });
+    this.pulses.spawn({ wx: worldX, y: groundY, I, showWake: particleMul >= 0.75 });
   }
 
   /** A biome-tinted burst of dust/snow/ember motes at a landing -- the
@@ -100,47 +99,77 @@ export class RippleFX {
     this.puffs.step(dtSec, (o, dt) => { o.age += dt * 1000; return o.age < PUFF_LIFE_MS; });
   }
 
-  /** canvasWidth: the visible logical width, so rings/pulses/puffs scrolled
-   *  well off-screen are skipped rather than drawn every frame regardless.
-   *  Defaults to Infinity (cull nothing) for callers with no canvas width
-   *  handy. */
-  draw(ctx, worldX, originX, reducedFlash, canvasWidth = Infinity) {
+  /** The optional terrain sampler pins the wakes to live ground heights.
+   *  Without it, they travel along the landing's original ground plane. */
+  draw(ctx, worldX, originX, reducedFlash, canvasWidth = Infinity, { groundField = null, color = '#f4bc73' } = {}) {
     const toScreen = (wx) => wx - worldX + originX;
     const inView = (x, margin) => x > -margin && x < canvasWidth + margin;
+    const { r, g, b } = hexToRgb(color ?? '#f4bc73');
+    const tint = `${r},${g},${b}`;
     ctx.save();
     ctx.globalCompositeOperation = flashCompositeOp(reducedFlash);
 
     for (const r of this.rings.active) {
       if (r.age < 0) continue; // staggered start not yet reached
-      const alpha = rippleAlpha(r.age, r.I);
+      const alpha = rippleAlpha(r.age, r.I) * (0.19 + 0.20 * clamp01(r.I));
       if (alpha <= 0.005) continue;
       const radius = rippleRadius(r.age, r.I);
       const x = toScreen(r.wx);
       if (!inView(x, radius)) continue;
-      ctx.strokeStyle = `hsla(42, 85%, 65%, ${capFlashAlpha(alpha, reducedFlash).toFixed(3)})`;
-      ctx.lineWidth = Math.max(0.6, 3 * (1 - r.age / rippleLifeMs(r.I)));
+      ctx.strokeStyle = `rgba(${tint},${capFlashAlpha(alpha, reducedFlash)})`;
+      ctx.lineWidth = Math.max(0.6, 1.8 * (1 - r.age / rippleLifeMs(r.I)));
       ctx.beginPath();
       ctx.ellipse(x, r.y, radius, radius * RIPPLE_SQUASH, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
     for (const p of this.pulses.active) {
-      const life = 500 + 200 * clamp01(p.I);
+      const I = clamp01(p.I);
+      const life = 500 + 200 * I;
       const u = clamp01(p.age / life);
-      const alpha = (1 - u) * (0.6 + 0.3 * clamp01(p.I));
+      const weight = smoothstep(0.61, 0.92, I);
+      const onset = smoothstep(0, 55, p.age);
+      const alpha = capFlashAlpha(onset * (1 - u) ** 1.5 * (0.24 + 0.40 * I), reducedFlash);
       if (alpha <= 0.005) continue;
       const dist = groundPulseX(p.age, p.I);
       const x = toScreen(p.wx);
-      const segLen = 16 + 20 * clamp01(p.I);
-      if (!inView(x, dist + segLen)) continue;
-      ctx.strokeStyle = `hsla(42, 95%, 75%, ${capFlashAlpha(alpha, reducedFlash).toFixed(3)})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(x + dist - segLen, p.y);
-      ctx.lineTo(x + dist, p.y);
-      ctx.moveTo(x - dist + segLen, p.y);
-      ctx.lineTo(x - dist, p.y);
-      ctx.stroke();
+      if (!inView(x, dist + 3)) continue;
+      const length = Math.min(dist, 9 + 17 * I + 54 * weight);
+      const wakeHeight = (3 + 13 * weight) * (1 - 0.5 * u);
+      for (const direction of [-1, 1]) {
+        const head = direction * dist;
+        const tail = head - direction * length;
+        const mid = tail + (head - tail) * 0.72;
+        const headY = (groundField?.heightAt(p.wx + head) ?? p.y) - 1;
+        const tailY = (groundField?.heightAt(p.wx + tail) ?? p.y) - 1;
+        const midY = (groundField?.heightAt(p.wx + mid) ?? p.y) - 1;
+
+        ctx.strokeStyle = `rgba(${tint},${alpha})`;
+        if (weight > 0.02) {
+          const grad = ctx.createLinearGradient(x + tail, 0, x + head, 0);
+          grad.addColorStop(0, `rgba(${tint},0)`);
+          grad.addColorStop(0.62, `rgba(${tint},${alpha * 0.38})`);
+          grad.addColorStop(0.90, `rgba(${tint},${alpha})`);
+          grad.addColorStop(1, `rgba(${tint},${alpha * 0.72})`);
+          ctx.strokeStyle = grad;
+          if (p.showWake && !reducedFlash) {
+            ctx.fillStyle = grad;
+            ctx.globalAlpha = 0.43 * weight;
+            ctx.beginPath();
+            ctx.moveTo(x + tail, tailY);
+            ctx.quadraticCurveTo(x + mid, midY - wakeHeight, x + head, headY);
+            ctx.lineTo(x + mid, midY);
+            ctx.fill();
+            ctx.globalAlpha = 1;
+          }
+        }
+        ctx.lineWidth = 0.85 + weight * (1.35 - 0.55 * u);
+        ctx.beginPath();
+        ctx.moveTo(x + tail, tailY);
+        ctx.lineTo(x + mid, midY);
+        ctx.lineTo(x + head, headY);
+        ctx.stroke();
+      }
     }
 
     for (const puff of this.puffs.active) {

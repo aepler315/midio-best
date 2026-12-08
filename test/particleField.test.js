@@ -163,6 +163,33 @@ test('draw() with no lights is a no-op on alpha (identical styles to today)', ()
   assert.deepEqual(alphasB, alphasA);
 });
 
+test('weather suppression and fades multiply both particle and light opacity', () => {
+  const field = new ParticleField({ kind: 'snow', color: '#fff', count: 2, speed: 10 }, 800, 600, 3);
+  const p = field.particles[0];
+  const lights = [{ x: p.x, y: p.y, radius: 80, intensity: 1 }];
+  const alphas = [];
+  let alpha = 0.25;
+  let savedAlpha;
+  const ctx = {
+    ...fakeCtxFull(),
+    get globalAlpha() { return alpha; },
+    set globalAlpha(value) { alpha = value; },
+    save() { savedAlpha = alpha; },
+    restore() { alpha = savedAlpha; },
+    fill() { alphas.push(alpha); },
+  };
+
+  field.draw(ctx, 0.5, null, 0, lights);
+  const intrinsicAlpha = Math.min(1, 0.85 + particleLightAmount(lights, p.x, p.y));
+  assert.deepEqual(alphas, [0.25 * intrinsicAlpha]);
+  assert.equal(ctx.globalAlpha, 0.25);
+
+  alpha = 0;
+  field.draw(ctx, 1, null, 0, lights);
+  assert.equal(alphas.length, 1);
+  assert.equal(ctx.globalAlpha, 0);
+});
+
 test('rain splash y-coordinate tracks a mocked heightAt() rather than a constant', () => {
   const field = new ParticleField({ kind: 'rain', color: '#fff', count: 12, speed: 10 }, 800, 600, 9);
   const shelf = 600 * 0.667;

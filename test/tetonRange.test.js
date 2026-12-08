@@ -63,6 +63,40 @@ test('the foreground hills sit between the massif and the lake', () => {
   assert.ok(forestCrest < first.lakeY && first.lakeY < 625);
 });
 
+test('lake glints follow the celestial and respond gently to bass in reduced-flash mode', () => {
+  const layout = tetonLayout(stage, 625, 0);
+  const capture = ({ xFrac = 0.3, visibility = 1, energy = 0, time = 0, reducedFlash = false } = {}) => {
+    const strokes = [];
+    const alphaStack = [];
+    let points;
+    const ctx = {
+      globalAlpha: 0.8,
+      save() { alphaStack.push(this.globalAlpha); },
+      restore() { this.globalAlpha = alphaStack.pop(); },
+      translate() {}, scale() {}, drawImage() {},
+      createLinearGradient() { return { addColorStop() {} }; },
+      beginPath() { points = []; },
+      moveTo(x, y) { points.push([x, y]); },
+      lineTo(x, y) { points.push([x, y]); },
+      stroke() { strokes.push({ points, alpha: this.globalAlpha }); },
+    };
+    drawLakeReflection(ctx, layout, 1, { xFrac, color: '#d2e0f4', visibility, energy, time, reducedFlash });
+    assert.equal(ctx.globalAlpha, 0.8);
+    return strokes;
+  };
+  assert.deepEqual(capture({ visibility: 0 }), []);
+  const quiet = capture();
+  const loud = capture({ energy: 1 });
+  assert.ok(quiet.length > 0 && loud[0].alpha > quiet[0].alpha * 2);
+  assert.ok(quiet.every(({ points }) => points.every(([x, y]) => x < stage.width / 2 && y > layout.lakeY)));
+  const shifted = capture({ xFrac: 0.7 });
+  assert.ok(shifted.every(({ points }) => points.every(([x]) => x > stage.width / 2)));
+
+  const still = capture({ energy: 1, reducedFlash: true });
+  assert.deepEqual(still, capture({ energy: 1, reducedFlash: true, time: 7 }));
+  assert.ok(still[0].alpha < loud[0].alpha * 0.6);
+});
+
 test('the reflected southeast skyline uses the same adjacent tiles and responds to moonlight', t => {
   const requested = [];
   const exposure = [];
