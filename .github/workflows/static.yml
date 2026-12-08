@@ -22,6 +22,7 @@ on:
 
 # Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -53,10 +54,29 @@ jobs:
           cp CNAME _site/
           touch _site/.nojekyll
       - name: Upload artifact
+        id: upload
         uses: actions/upload-pages-artifact@v3
         with:
           name: ${{ env.PAGES_ARTIFACT_NAME }}
           path: '_site'
+      - name: Wait for artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          if [[ -z "$PAGES_ARTIFACT_ID" ]]; then
+            echo '::error::Pages upload did not return an artifact ID.'
+            exit 1
+          fi
+          artifacts_path="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts"
+          for attempt in {1..10}; do
+            if [[ "$(gh api --method GET "$artifacts_path" -f "name=$PAGES_ARTIFACT_NAME" --jq '.artifacts[0].id')" == "$PAGES_ARTIFACT_ID" ]]; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Pages artifact $PAGES_ARTIFACT_ID ($PAGES_ARTIFACT_NAME) did not become visible."
+          exit 1
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
