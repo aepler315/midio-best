@@ -181,6 +181,18 @@ test('the reflected southeast skyline uses the same adjacent tiles and responds 
   drawLakeReflection(ctx, layout, 1);
   assert.deepEqual(exposure.map(call => call.args), shades.map(call => call.args));
 
+  function reflectedRows(time, reducedFlash = false) {
+    exposure.length = 0;
+    drawLakeReflection(ctx, layout, 1, { ripples: true, energy: 0.8, time, reducedFlash });
+    return exposure.map(call => call.args);
+  }
+  const rows = reflectedRows(1);
+  assert.ok(rows.length > layout.massif.tiles.length && rows.length <= 8 * layout.massif.tiles.length);
+  assert.ok(rows.every(args => args.length === 9), 'the ripples use cropped rows from the actual plate');
+  assert.deepEqual(rows, reflectedRows(1));
+  assert.notDeepEqual(rows, reflectedRows(2));
+  assert.deepEqual(reflectedRows(2, true), shades.map(call => call.args));
+
   exposure.length = 0;
   drawLodgepoleSpur(ctx, layout);
   assert.equal(exposure.length, layout.woodland.tiles.length);

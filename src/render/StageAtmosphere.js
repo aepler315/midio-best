@@ -11,9 +11,13 @@ const BEAMS = [
   { x: 0.86, angle: -0.53, hue: 311 },
 ];
 const MIST_LAYERS = [
-  { x: 0.59, y: 0.016, width: 0.55, height: 0.073, hue: 202, opacity: 0.24 },
-  { x: 0.18, y: -0.043, width: 0.29, height: 0.037, hue: 216, opacity: 0.21 },
-  { x: 0.86, y: 0.05, width: 0.34, height: 0.052, hue: 294, opacity: 0.18 },
+  { x: 0.53, y: 0.005, width: 0.66, height: 0.040, hue: 201, opacity: 0.33 },
+  { x: 0.19, y: 0.051, width: 0.43, height: 0.032, hue: 216, opacity: 0.35 },
+  { x: 0.83, y: 0.072, width: 0.41, height: 0.040, hue: 271, opacity: 0.32 },
+];
+const WISPS = [
+  { x: -0.25, y: 0.19, width: 0.36, height: 0.21 },
+  { x: 0.18, y: -0.10, width: 0.46, height: 0.19 },
 ];
 
 function color(hue, lightness, alpha) {
@@ -90,30 +94,48 @@ export class StageAtmosphere {
   }
 
   // Low scattering sits in front of the rock and water, behind the tree line.
-  drawBasinMist(ctx, { width, height }, lakeY, { timeMs, hue, gain, reducedFlash, fullEffects }) {
+  drawBasinMist(ctx, { width, height }, lakeY, {
+    timeMs, hue, gain, reducedFlash, fullEffects, cloud = 0, storm = 0,
+  }) {
     if (gain <= 0.01) return;
     const pulse = this.pulseAt(timeMs, reducedFlash);
+    const time = reducedFlash ? 0 : timeMs;
+    const overcast = clamp01(0.55 * cloud + 0.45 * storm);
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
     for (let i = 0; i < (fullEffects ? MIST_LAYERS.length : 1); i++) {
       const mist = MIST_LAYERS[i];
-      const drift = reducedFlash ? 0 : 0.10 * Math.sin(this.phase + timeMs / (5500 - 720 * i) + i * 2.4);
+      const phase = this.phase + i * 2.4 + time / (6900 - i * 1150);
+      const x = width * (mist.x + (0.052 + 0.038 * i) * Math.sin(phase));
+      const y = lakeY + height * (mist.y + 0.005 * Math.cos(phase * 1.6));
       const rx = width * mist.width;
       const ry = height * mist.height;
       const lit = i === 0 ? pulse * 0.5 : i - 1 === this.pulseBank ? pulse : 0;
-      const tint = lerpHue(mist.hue, hue, 0.30);
-      const opacity = gain * (mist.opacity + 0.13 * lit);
-      ctx.save();
-      ctx.translate(width * (mist.x + drift), lakeY + height * mist.y);
-      ctx.scale(rx, ry);
-      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-      g.addColorStop(0, color(tint, 77, opacity));
-      g.addColorStop(0.45, color(tint, 68, opacity * 0.62));
-      g.addColorStop(1, color(tint, 63, 0));
-      ctx.fillStyle = g;
-      ctx.fillRect(-1, -1, 2, 2);
-      ctx.restore();
+      const tint = lerpHue(mist.hue, hue, 0.28 * (1 - overcast));
+      const opacity = gain * (mist.opacity + 0.10 * overcast + 0.09 * lit);
+      this._paintMist(ctx, x, y, rx, ry, tint, opacity);
+
+      if (fullEffects) {
+        for (const wisp of WISPS) {
+          const curl = wisp.x + 0.14 * Math.sin(phase * 1.3 + wisp.x * 12);
+          this._paintMist(ctx, x + rx * curl, y + ry * wisp.y,
+            rx * wisp.width, ry * wisp.height, tint, opacity * (0.60 + 0.22 * lit));
+        }
+      }
     }
+    ctx.restore();
+  }
+
+  _paintMist(ctx, x, y, rx, ry, tint, opacity) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(rx, ry);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, color(tint, 78, opacity));
+    g.addColorStop(0.45, color(tint, 68, opacity * 0.56));
+    g.addColorStop(1, color(tint, 63, 0));
+    ctx.fillStyle = g;
+    ctx.fillRect(-1, -1, 2, 2);
     ctx.restore();
   }
 }

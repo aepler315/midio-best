@@ -55,21 +55,10 @@ test('MIDI load pipeline: parse → energy curves → custom biome (drag/upload 
   assert.ok(data.customBiome.derived.noteCount === data.timeline.length);
 });
 
-test('playing a decoded recording mutes the timeline synth (no keyboard/click layer)', () => {
+test('the recording player does not load a synthesizer or a demo', () => {
   const text = readFileSync(join(root, 'src/main.js'), 'utf8');
-  // Live listening mutes it for the same reason from the other direction --
-  // the song is already in the room -- so the condition covers both. The
-  // assertion is on the intent (a recording never gets a synth layer on top),
-  // not on one exact spelling of the guard.
-  assert.ok(
-    /if \(playBuffer[^)]*\) muteTimelineSynth = true/.test(text),
-    'startTimeline must mute the synth whenever a recording is about to play',
-  );
-  const confirm = text.slice(text.indexOf('function confirmWorld'), text.indexOf('function startTimeline'));
-  assert.ok(
-    confirm.includes('muteTimelineSynth = true'),
-    'confirming a world on a recording must mute the synth before start',
-  );
+  assert.doesNotMatch(text, /SimpleSynth|Sf2Synth|SynthRouter|FontRecommender|DemoSong/);
+  assert.match(text, /audioEngine\.playBuffer\(audioBuffer\)/);
 });
 
 test('audio load path in main.js offers worlds instead of starting immediately', () => {

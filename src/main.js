@@ -1,16 +1,12 @@
 // Bootstrap: file loading UI, audio-clock-driven game loop (spec §6.1).
 import { Conductor } from './core/Conductor.js';
 import { ParamBus } from './core/ParamBus.js';
-import { synthesizeEnergyCurves } from './core/EnergyCurvesSynth.js';
+
 import { audioToTimeline, castAudioStems } from './audio/AudioAdapter.js';
 import { Simulation } from './sim/Simulation.js';
 import { createRenderer, resolveRendererMode } from './render/WebGLRenderer.js';
 import { AudioEngine } from './audio/AudioEngine.js';
-import { SimpleSynth } from './audio/SimpleSynth.js';
-import { designSynthPatches } from './audio/SynthPatchDesigner.js';
-import { Sf2Synth } from './audio/Sf2Synth.js';
-import { SoundfontLibrary, SynthRouter } from './audio/SoundfontLibrary.js';
-import { FontRecommender } from './audio/FontRecommender.js';
+
 import { VisionLoop } from './vision/VisionLoop.js';
 import { DebugOverlay } from './ui/DebugOverlay.js';
 import { RecalibrationOverlay } from './ui/RecalibrationOverlay.js';
@@ -48,7 +44,6 @@ import { analysisCacheKey, fingerprintBuffer } from './audio/SongFingerprint.js'
 import { packBundle, unpackBundle } from './audio/AnalysisBundle.js';
 import { analyzeSongprint } from './audio/Songprint.js';
 import { getBundle, putBundle } from './audio/AnalysisCache.js';
-
 
 const STEP_MS = 1000 / 120;
 
@@ -115,10 +110,6 @@ const stageResEl = document.getElementById('stageRes');
 const stageFpsEl = document.getElementById('stageFps');
 const debugOverlayEl = document.getElementById('debugOverlay');
 const fpsHudEl = document.getElementById('fpsHud');
-const sfFileInputEl = document.getElementById('sfFileInput');
-const sfDirInputEl = document.getElementById('sfDirInput');
-const sfDirBtnEl = document.getElementById('sfDirBtn');
-const settingsBtnEl = document.getElementById('settingsBtn');
 const pauseBtnEl = document.getElementById('pauseBtn');
 const stopBtnEl = document.getElementById('stopBtn');
 const fullscreenBtnEl = document.getElementById('fullscreenBtn');
@@ -127,15 +118,6 @@ const trackBadgeEl = document.getElementById('trackBadge');
 const trackBadgeBtnEl = document.getElementById('trackBadgeBtn');
 const trackListEl = document.getElementById('trackList');
 const dragOverlayEl = document.getElementById('dragOverlay');
-const fontModalEl = document.getElementById('fontModal');
-const fontModalTitleEl = document.getElementById('fontModalTitle');
-const fontModalCloseEl = document.getElementById('fontModalClose');
-const fontModalListEl = document.getElementById('fontModalList');
-const fontHiddenToggleEl = document.getElementById('fontHiddenToggle');
-const fontModalFileInputEl = document.getElementById('fontModalFileInput');
-const fontModalDirInputEl = document.getElementById('fontModalDirInput');
-const fontModalDirBtnEl = document.getElementById('fontModalDirBtn');
-const fontAuditionStatusEl = document.getElementById('fontAuditionStatus');
 const filmstripEl = document.getElementById('filmstrip');
 const filmstripModalEl = document.getElementById('filmstripModal');
 const filmstripModalTitleEl = document.getElementById('filmstripModalTitle');
@@ -177,7 +159,7 @@ const GROOVE_SAVE_DEBOUNCE_MS = 2000; // wall-clock auto-dismiss for the nudge
 const conductor = new Conductor();
 const paramBus = new ParamBus();
 let audioEngine = null;
-let synth = null;
+let audioBoot = null;
 let sim = null;
 let renderer = null;
 let titleBackdrop = null; // living title-screen backdrop (drawn while !running)
@@ -187,13 +169,9 @@ let visionLoop = null;
 let debugOverlay = null;
 let perfGovernor = null;
 let lastRafMs = null; // separate from lastNowMs (audio clock) -- tracks real rAF-to-rAF cadence for the perf governor
-let sf2Engine = null;
-let fontLibrary = null;
-let fontRecommender = null;
 let rafHandle = null; // tracks the pending frame() call so a mid-song file
                        // drop can cancel the old loop instead of stacking a
                        // second one alongside it
-let fontModalView = 'list'; // 'list' (visible fonts, click-to-hide) | 'hidden' (hidden fonts, click-to-unhide)
 let reducedFlash = getReducedFlash(); // The Reel (Movement VI): persisted accessibility toggle
 let lyricsDisabled = getLyricsDisabled(); // "No lyrics": persisted opt-out from the lyric fetch/prompt
 let btLatencyTrim = getBtLatencyTrim(); // manual Bluetooth output-latency correction toggle
@@ -246,16 +224,11 @@ if (calibrateBtnEl) {
     if (recalibration.active) endRecalibration(); else startRecalibration();
   });
 }
-// Set per load path (true only for raw decoded audio, which already has
-// every voice baked into the buffer) and read by applySynthMutePolicy().
-let muteTimelineSynth = false;
-let loadShow = null; // percussion loading show, created in bootAudio
-let loadGen = 0;     // a newer load cancels a stale audition gate's start
+let loadShow = null;
+let loadGen = 0;     // a newer load cancels a stale analysis
 let audioAnalysisLoad = null;
 
-// Retained so "Replay seed" can restart the same song without a page reload
-// (sim is fully seeded + autoplay-driven). `lastAudioBuffer` is only set on
-// the raw-audio-file path (MIDI/demo regenerate sound from the timeline).
+// Retain the timeline and decoded recording for seed replays.
 let lastTimelineData = null;
 let lastAudioBuffer = null;
 let lastWorldId = DEFAULT_WORLD_ID;
@@ -469,57 +442,21 @@ function randomizeSeed() {
 
 async function bootAudio() {
   if (audioEngine) return;
-  audioEngine = new AudioEngine();
-  const running = await audioEngine.resume();
-  if (!running) {
-    // A stuck-suspended context used to fail silently here: the game would
-    // still start, but ctx.currentTime never advances, so it renders its
-    // first frame forever with no indication why. Fail loudly instead --
-    // audioEngine stays set so a later user gesture (a click) can still
-    // resume it via the browser's own autoplay-unlock behavior, but this
-    // load attempt surfaces the real problem now.
-    audioEngine = null;
-    throw new Error('Audio is blocked by the browser. Try clicking the page first, then retry.');
+  if (!audioBoot) {
+    audioBoot = (async () => {
+      const engine = new AudioEngine();
+      if (!await engine.resume()) {
+        await engine.ctx.close();
+        throw new Error('Audio is blocked by the browser. Try clicking the page first, then retry.');
+      }
+      loadShow = new LoadingShow({
+        canvasEl: auditionCanvasEl, textEl: auditionTextEl, barFillEl: auditionBarFillEl,
+        audioEngine: engine,
+      });
+      audioEngine = engine;
+    })().finally(() => { audioBoot = null; });
   }
-  const fallback = new SimpleSynth(audioEngine);
-  sf2Engine = new Sf2Synth(audioEngine);
-  synth = new SynthRouter(fallback);
-  synth.setSf2Engine(sf2Engine);
-  // Connect exactly once: `synth`/`conductor` are both persistent
-  // singletons for the lifetime of the page (bootAudio itself only ever
-  // runs once, guarded by the early return above), so a second connect —
-  // as used to happen on every dropped MIDI file — would add a duplicate
-  // listener and fire every note twice.
-  synth.connectConductor(conductor);
-  fontLibrary = new SoundfontLibrary();
-  fontLibrary.onChange = (active) => applyActiveFont(active);
-  // Auditions every font against each loaded MIDI and steers the library to
-  // the best fit (see FontRecommender.js). Fonts dropped in mid-song get
-  // auditioned against the current song as they land.
-  fontRecommender = new FontRecommender(fontLibrary, { onUpdate: () => renderFontModal() });
-  fontLibrary.onAdded = (font) => fontRecommender.auditionFont(font);
-  // Best-effort background load — never blocks song start (§ soundfonts/README.md).
-  fontLibrary.autoLoadFromServer('./soundfonts/', './soundfonts/manifest.json');
-  loadShow = new LoadingShow({
-    canvasEl: auditionCanvasEl, textEl: auditionTextEl, barFillEl: auditionBarFillEl,
-    audioEngine,
-  });
-}
-
-/** MIDI/demo loads start immediately -- no more waiting on a loading
- *  screen for font ratings to land. FontRecommender still auditions every
- *  loaded font against this song in the background and steers the library
- *  to the best fit as verdicts arrive, same as fonts dropped mid-song. */
-function startImmediately(data) {
-  offerWorldsThenStart(data);
-  fontRecommender?.auditionForTimeline(data);
-}
-
-function applySynthMutePolicy() {
-  // Audio-file playback already has the song in the buffer — stacking the
-  // synthetic hi-hat / click / kick voices on top is what the player hears as
-  // the unwanted metronome layer. MIDI still needs the synth; the authored
-  if (synth) synth.enabled = !muteTimelineSynth;
+  await audioBoot;
 }
 
 // --- Fullscreen ---
@@ -557,109 +494,6 @@ if (pauseBtnEl) pauseBtnEl.addEventListener('click', () => togglePause());
 if (stopBtnEl) stopBtnEl.addEventListener('click', () => backToTitle());
 document.addEventListener('fullscreenchange', updateFullscreenBtn);
 document.addEventListener('webkitfullscreenchange', updateFullscreenBtn);
-
-function applyActiveFont(active) {
-  if (sf2Engine) {
-    if (active && active.data) {
-      sf2Engine.loadSf2(active.data);
-    } else {
-      sf2Engine.loadSf2(null);
-    }
-  }
-  renderFontModal();
-}
-
-/** Renders the SoundFont switcher popup's current view: the visible-font
- *  list (click a row to activate it, × to hide) or the hidden-font list
- *  (the "settings" view, + to restore). Re-run on every fontLibrary change
- *  (load/hide/unhide/select/cycle) so an open popup always reflects the
- *  live library, and once up front so opening it is never stale. */
-function renderFontModal() {
-  if (!fontModalListEl || !fontLibrary) return;
-  const hiddenCount = fontLibrary.hiddenFonts.length;
-  if (fontHiddenToggleEl) {
-    fontHiddenToggleEl.textContent = fontModalView === 'hidden' ? '\u2190 Back' : `Hidden (${hiddenCount})`;
-  }
-  if (fontModalTitleEl) {
-    fontModalTitleEl.textContent = fontModalView === 'hidden' ? 'Hidden SoundFonts' : 'SoundFonts';
-  }
-
-  renderAuditionStatus();
-
-  const entries = fontModalView === 'hidden' ? fontLibrary.hiddenFonts : fontLibrary.visibleFonts;
-  if (entries.length === 0) {
-    const msg = fontModalView === 'hidden'
-      ? 'No hidden fonts.'
-      : 'No fonts loaded yet — drop .sf2/.zip into the soundfonts/ folder, or use the buttons below.';
-    fontModalListEl.innerHTML = `<div class="fontListEmpty">${escapeHtml(msg)}</div>`;
-    return;
-  }
-
-  const action = fontModalView === 'hidden' ? 'unhide' : 'hide';
-  const glyph = fontModalView === 'hidden' ? '+' : '\u00d7';
-  const title = fontModalView === 'hidden' ? 'Restore this font' : 'Hide this font';
-  const recommendedIndex = fontRecommender ? fontRecommender.recommendedIndex : -1;
-  fontModalListEl.innerHTML = entries.map(({ font, index }) => {
-    const active = fontModalView === 'list' && index === fontLibrary.activeIndex;
-    const star = (fontModalView === 'list' && index === recommendedIndex)
-      ? '<span class="fontRowStar" title="Best fit for this song">★</span>'
-      : '';
-    return `<div class="fontRow${active ? ' active' : ''}" data-index="${index}">`
-      + star
-      + `<span class="fontRowName">${escapeHtml(font.name)}</span>`
-      + (fontModalView === 'list' ? auditionBadge(font) : '')
-      + `<button type="button" class="fontRowAction" data-action="${action}" data-index="${index}" title="${title}">${glyph}</button>`
-      + `</div>`;
-  }).join('');
-}
-
-/** Per-row verdict from this song's audition: fit score (0-100), warning +
- *  reason for a disqualified font, or an ellipsis while still rendering. */
-function auditionBadge(font) {
-  const review = font.review;
-  if (!review) return '';
-  if (review.status === 'pending') {
-    return '<span class="fontRowBadge pending" title="Auditioning against this song…">…</span>';
-  }
-  if (review.status === 'disqualified') {
-    return `<span class="fontRowBadge dq" title="${escapeHtml(review.reason || 'Disqualified')}">⚠</span>`;
-  }
-  return `<span class="fontRowBadge ok" title="Fit score for this song: ${review.score}/100">${review.score}</span>`;
-}
-
-/** The switcher popup's one-line audition summary for the current song. */
-function renderAuditionStatus() {
-  if (!fontAuditionStatusEl) return;
-  const s = fontRecommender ? fontRecommender.status : null;
-  if (!s || !s.planned || s.total === 0 || fontModalView === 'hidden') {
-    fontAuditionStatusEl.classList.add('hidden');
-    return;
-  }
-  let text;
-  if (s.analyzing) {
-    text = `Auditioning fonts for this song… ${s.done}/${s.total}`;
-  } else if (s.allDisqualified) {
-    text = 'No loaded font fits this song — using the built-in synth.';
-  } else if (s.recommendedIndex >= 0) {
-    const name = fontLibrary.fonts[s.recommendedIndex]?.name || '';
-    text = `★ Best fit for this song: ${name}`;
-  } else {
-    fontAuditionStatusEl.classList.add('hidden');
-    return;
-  }
-  fontAuditionStatusEl.textContent = text;
-  fontAuditionStatusEl.classList.remove('hidden');
-}
-
-function openFontModal(view = 'list') {
-  fontModalView = view;
-  renderFontModal();
-  fontModalEl?.classList.remove('hidden');
-}
-
-function closeFontModal() {
-  fontModalEl?.classList.add('hidden');
-}
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -753,17 +587,12 @@ function stopTimeline() {
     rafHandle = null;
   }
   audioEngine?.pause();
-  // Forget any decoded buffer from a previous raw-audio song -- otherwise a
-  // MIDI/demo load right after one leaves the OLD song's buffer attached,
-  // and the mountain seekbar would start playing it on top of the new one.
-  // A raw-audio load re-attaches its own buffer via playBuffer() afterward.
   audioEngine?.clearBuffer();
   // The log-on-powers-of-two cadence is meant to keep a PERSISTENT failure
   // legible without flooding the console. Carried across songs, it does the
   // opposite: a brand new regression in song 2 inherits song 1's count and
   // can stay silent until occurrence 1024. Each song gets a clean slate.
   drawErrors.reset();
-  synth?.stopAll?.();
   // Tear down optional WebGL overlay so a mid-song drop doesn't stack layers.
   if (renderer && typeof renderer.dispose === 'function') {
     try { renderer.dispose(); } catch { /* ignore */ }
@@ -813,9 +642,9 @@ function backToTitle() {
   startTitleBackdrop();
 }
 
-function offerWorldsThenStart(data, extra = {}) {
+function offerWorldsThenStart(data, audioBuffer) {
   try {
-    pendingWorldStart = { data, extra };
+    pendingWorldStart = { data, audioBuffer };
     const features = extractWatchFeatures({
       energyCurves: data.energyCurves,
       durationMs: data.durationMs,
@@ -830,7 +659,7 @@ function offerWorldsThenStart(data, extra = {}) {
     confirmWorld(world.id);
   } catch (err) {
     console.error('[world score]', err);
-    pendingWorldStart = { data, extra };
+    pendingWorldStart = { data, audioBuffer };
     confirmWorld(data.worldId || DEFAULT_WORLD_ID);
   }
 }
@@ -846,43 +675,17 @@ function confirmWorld(id) {
   // World select can sit for a while; a suspended context would start a
   // silent, frozen first frame that reads as "upload did nothing."
   audioEngine?.resume?.();
-  // A recording already has every voice. The timeline synth (oscillator
-  // "keyboard" tones + hat/kick clicks) must not sit on top of it.
-  if (pending.extra?.playBuffer) muteTimelineSynth = true;
-  startTimeline(pending.data, pending.extra);
-  if (pending.extra.playBuffer) {
-    lastAudioBuffer = pending.extra.playBuffer;
-    audioEngine.playBuffer(pending.extra.playBuffer, 0);
-  }
+  startTimeline(pending.data, pending.audioBuffer);
 }
 
-function startTimeline(timelineData, extra = {}) {
-  const {
-    songSeed: seedOverride = undefined, playBuffer, live = false,
-    startAtMs = 0, startAtWallMs = 0,
-  } = extra;
+function startTimeline(timelineData, audioBuffer, seedOverride) {
   stopTimeline();
   fitCanvas();
-  // Any path that is about to play a decoded recording (confirmWorld,
-  // replay) mutes the timeline synth. Live listening mutes it for the same
-  // reason from the other direction: the song is already in the room. MIDI
-  // and the procedural demo pass neither and keep it.
-  if (playBuffer || live) muteTimelineSynth = true;
-  applySynthMutePolicy();
   // Guard a degenerate declared duration (<=0): without it, FractureEngine's
   // idle -> about-to-freeze transition never fires and the song never
   // completes -- the engine would just run forever.
   timelineData.durationMs = resolveDurationMs(timelineData.timeline, timelineData.durationMs);
-  lastTimelineData = timelineData;
-  // Keep lastAudioBuffer across replays (same song, new/same seed). Loaders
-  // that switch song type clear it themselves — wiping it here made
-  // "New seed" / "Replay seed" start a silent level after any audio drop.
   conductor.load(timelineData);
-  // Starting part-way in (a recognised song already playing in the room):
-  // move the dispatch cursors with the clock, or the first frame fires every
-  // note between zero and here at once -- the whole first half of the song
-  // arriving in one step.
-  if (startAtMs > 0) conductor.seekTo(startAtMs);
   // A fresh governor per song: it starts already pinned when 8-bit is the
   // chosen preset, rather than spending the first song at full quality
   // until something calls fitCanvas() again.
@@ -911,16 +714,11 @@ function startTimeline(timelineData, extra = {}) {
       outputLatencyMs: () => effectiveOutputLatencyMs(),
       lyricSections: timelineData.lyricSections || null,
       syncedLyrics: timelineData.syncedLyrics || null,
-      // SSM structure read (StructureAnalyzer), audio path only. Null on
-      // MIDI/demo/free-time, where BiomeManager keeps its own band-energy
-      // novelty schedule.
       structure: timelineData.structure || null,
       // The one piece of state that outlives the song: what previous
       // sessions learned about how this player hears a beat.
       groove,
       songSeed: pinned,
-      // The demo song's own authored cue sheet (ConductorTrack.js); always
-      // null for any uploaded/dropped file.
       conductorCues: timelineData.conductor || null,
       worldId: timelineData.worldId || lastWorldId || DEFAULT_WORLD_ID,
     });
@@ -965,31 +763,11 @@ function startTimeline(timelineData, extra = {}) {
 
   acc = 0;
   lastRafMs = null;
-  // Fresh song, fresh button: the demo/play buttons must lose focus so a
-  // stray keypress never re-"clicks" them.
   document.activeElement?.blur?.();
-  audioEngine.restoreLevel?.(0.85);
-  // A recognised song is already playing in the room, some way in. The clock
-  // every system reads (AudioEngine.nowMs) is just an offset from the context
-  // time, so starting it AT that position is all it takes for the whole show
-  // -- notes, sections, the arc -- to arrive already in step with the music.
-  //
-  // But the position was measured BEFORE everything above ran, and building a
-  // world takes seconds (strip bakes, cold paths). Starting at the raw
-  // measurement would put the show that far behind the music -- measured at
-  // about two seconds, which the periodic re-sync then had to correct as a
-  // visible jump rather than an ease. So the wall-clock time spent getting
-  // here is added back: `startAtWallMs` is when `startAtMs` was true.
-  const startedAt = startAtWallMs > 0
-    ? startAtMs + (performance.now() - startAtWallMs)
-    : startAtMs;
-  if (startedAt > 0) conductor.seekTo(startedAt);
-  audioEngine.start(startedAt);
-  simTime = startedAt;
-  // After start(), not before: the clock's origin has only just been set, and
-  // reading it earlier leaves the first frame with a delta of the entire
-  // start offset -- which the 250ms clamp then turns into a quarter second of
-  // sim time nobody asked for.
+  audioEngine.playBuffer(audioBuffer);
+  lastTimelineData = timelineData;
+  lastAudioBuffer = audioBuffer;
+  simTime = 0;
   lastNowMs = audioEngine.nowMs;
   running = true;
   stopTitleBackdrop();
@@ -1006,12 +784,11 @@ function startTimeline(timelineData, extra = {}) {
   // (rather than inferring it from run rates, which headless Chromium's
   // rAF throttling and AudioContext clock drift make unreliable to assert on).
   window.__SMW = {
-    conductor, paramBus, sim, audioEngine, visionLoop, debugOverlay, synth, fontLibrary, sf2Engine, fontRecommender,
+    conductor, paramBus, sim, audioEngine, visionLoop, debugOverlay,
     renderer, rendererMode, rendererBackend: renderer?.backend || 'canvas',
     customBiome: timelineData.customBiome || null,
     analysis: timelineData.analysis || null,
     stems: timelineData.stems || null,
-    muteTimelineSynth,
     songSeed: sim.songSeed,
     worldId: sim.worldId,
     tracks: timelineData.tracks || [], pairs: timelineData.pairs || [],
@@ -1031,21 +808,6 @@ function startTimeline(timelineData, extra = {}) {
   };
 }
 
-/**
- * A MIDI and audio file dropped TOGETHER: the recording is what you hear,
- * the score is what you see -- an exact description of the visuals for a
- * song the engine would otherwise have to guess at from raw spectra.
- *
- * The two are assumed to share a t=0 origin, which is what exporting them
- * from one project gives you. Nothing here tries to detect or correct an
- * offset: a silently "corrected" sync that guessed wrong would be far worse
- * to author against than one that is always literal.
- *
- * Analysis is skipped entirely (that's the raw-audio path's job) -- the MIDI
- * already states every onset, so energy curves are synthesized from it just
- * as they are for a MIDI-only load. That also makes this path near-instant
- * where a raw-audio drop of the same song takes its separation/pitch pass.
- */
 function showProgress(text) {
   progressEl.textContent = text;
   progressEl.classList.remove('hidden');
@@ -1359,10 +1121,6 @@ async function loadAudioFiles(files) {
   auditionPanelEl?.classList.remove('hidden');
   const loadShowSession = loadShow?.start(null);
   loadShow?.setStage(isStemDrop ? `Mixing ${decoded.length} stems…` : 'Separating into 7 frequency bands…', 0);
-  // Everything below can throw (analysis, lyric lookups, world build). The
-  // MIDI path next door catches and recovers; this one didn't -- a failure
-  // here left the loader hidden, the HUD hidden, and the audition panel
-  // stuck on screen forever with no alert and no way back but a reload.
   try {
     // Identity + lyrics resolution runs concurrently with separation/analysis
     // on the same audition panel (a distinct row within it, so the two never
@@ -1454,14 +1212,8 @@ async function loadAudioFiles(files) {
     // brightness/dynamics/width analysis (see BiomeImporter).
     data.customBiome = generateCustomBiomeFromMidi(data, files[0].name || 'Audio');
     rememberCustomBiome(paramBus, data.customBiome);
-    // Raw audio already has every voice baked into the decoded buffer —
-    // stacking the synth's pseudo-onset voicing on top is the unwanted
-    // synthetic hi-hat/click layer, so the timeline synth stays silent here.
-    muteTimelineSynth = true;
     lastSongName = files[0].name || 'song';
-    lastAudioBuffer = audioBuffer;
-    fontRecommender?.clear(); // the recording is its own sound source
-    offerWorldsThenStart(data, { playBuffer: audioBuffer });
+    offerWorldsThenStart(data, audioBuffer);
   } catch (err) {
     if (myGen !== loadGen) return;
     console.error('[audio load failed]', err);
@@ -1478,12 +1230,7 @@ function handleFile(file) {
   handleFiles([file]);
 }
 
-/** One file plays as itself. Several files dropped together are stems of one
- *  song (their filenames cast the characters).
- *
- *  There is one input now: audio. The MIDI paths (a score alone, or a score
- *  paired with a recording) and the built-in demo are gone -- this is a
- *  consumer app, and "drop a song" is the whole interaction. */
+// Several files dropped together are stems of one recording.
 function handleFiles(files) {
   const list = [...(files || [])].filter(Boolean);
   if (!list.length) return;
@@ -1561,101 +1308,6 @@ window.addEventListener('drop', (e) => {
   const files = e.dataTransfer?.files;
   if (files && files.length) handleFiles(files);
 });
-
-// --- SoundFont UI wiring ---
-if (sfFileInputEl) {
-  sfFileInputEl.addEventListener('change', async (e) => {
-    await bootAudio();
-    if (fontLibrary) await fontLibrary.addFiles(e.target.files);
-    e.target.value = '';
-  });
-}
-if (sfDirInputEl) {
-  sfDirInputEl.addEventListener('change', async (e) => {
-    await bootAudio();
-    if (fontLibrary) await fontLibrary.addFiles(e.target.files);
-    e.target.value = '';
-  });
-}
-if (sfDirBtnEl) {
-  if (window.showDirectoryPicker) {
-    sfDirBtnEl.addEventListener('click', async () => {
-      try {
-        const dirHandle = await window.showDirectoryPicker();
-        await bootAudio();
-        if (fontLibrary) await fontLibrary.useDirectory(dirHandle);
-      } catch { /* user cancelled */ }
-    });
-  } else {
-    // No File System Access API — fall back to the webkitdirectory input
-    sfDirBtnEl.addEventListener('click', () => sfDirInputEl?.click());
-  }
-}
-
-// --- SoundFont switcher popup (§ replaces the old </>  cycler arrows,
-// which had no way to show *which* fonts exist or let you set any aside).
-// The settings gear opens straight to the hidden-fonts ("unhide") view; the
-// F key (below) opens the visible-fonts list.
-if (settingsBtnEl) settingsBtnEl.addEventListener('click', () => openFontModal('hidden'));
-if (fontModalCloseEl) fontModalCloseEl.addEventListener('click', () => closeFontModal());
-if (fontModalEl) {
-  // Click on the backdrop itself (not the panel or its children) closes it.
-  fontModalEl.addEventListener('click', (e) => { if (e.target === fontModalEl) closeFontModal(); });
-}
-if (fontHiddenToggleEl) {
-  fontHiddenToggleEl.addEventListener('click', () => {
-    fontModalView = fontModalView === 'hidden' ? 'list' : 'hidden';
-    renderFontModal();
-  });
-}
-if (fontModalListEl) {
-  fontModalListEl.addEventListener('click', (e) => {
-    const actionBtn = e.target.closest('.fontRowAction');
-    if (actionBtn) {
-      const idx = Number(actionBtn.dataset.index);
-      if (actionBtn.dataset.action === 'hide') fontLibrary?.hide(idx);
-      else fontLibrary?.unhide(idx);
-      // Membership changed — the recommendation may need to move with it
-      // (e.g. the starred font was just hidden).
-      fontRecommender?.reapply();
-      return; // don't also treat this click as a row-select
-    }
-    const row = e.target.closest('.fontRow');
-    if (row && fontModalView === 'list') {
-      // A hand-picked font is pinned for the rest of this song: the
-      // recommender keeps badging but stops auto-switching.
-      fontRecommender?.pinUserChoice();
-      fontLibrary?.select(Number(row.dataset.index));
-    }
-  });
-}
-if (fontModalFileInputEl) {
-  fontModalFileInputEl.addEventListener('change', async (e) => {
-    await bootAudio();
-    if (fontLibrary) await fontLibrary.addFiles(e.target.files);
-    e.target.value = '';
-  });
-}
-if (fontModalDirInputEl) {
-  fontModalDirInputEl.addEventListener('change', async (e) => {
-    await bootAudio();
-    if (fontLibrary) await fontLibrary.addFiles(e.target.files);
-    e.target.value = '';
-  });
-}
-if (fontModalDirBtnEl) {
-  if (window.showDirectoryPicker) {
-    fontModalDirBtnEl.addEventListener('click', async () => {
-      try {
-        const dirHandle = await window.showDirectoryPicker();
-        await bootAudio();
-        if (fontLibrary) await fontLibrary.useDirectory(dirHandle);
-      } catch { /* user cancelled */ }
-    });
-  } else {
-    fontModalDirBtnEl.addEventListener('click', () => fontModalDirInputEl?.click());
-  }
-}
 
 // --- Track visibility wiring ---
 if (trackBadgeBtnEl) trackBadgeBtnEl.addEventListener('click', () => toggleTrackList());
@@ -1749,7 +1401,6 @@ function frame(tRaf) {
   if (sim.fracture?.justEnteredFinale && !sim.fracture.audioSilenced) {
     sim.fracture.audioSilenced = true;
     audioEngine?.fadeToSilence?.(0.32);
-    synth?.stopAll?.();
   }
 
   // Authored cuts: the drop and the apotheosis duck the mix for a beat,
@@ -1933,7 +1584,6 @@ function seekSong(ms) {
   if (!running || !sim || !audioEngine) return;
   const dur = Math.max(1, sim.conductor?.durationMs || audioEngine.nowMs + 1);
   const t = Math.max(0, Math.min(ms, dur - 1));
-  synth?.stopAll?.();
   audioEngine.seekToMs(t);
   if (sim.conductor?.seekTo) sim.conductor.seekTo(t);
   // The conductor track's own cursor has to move with the playhead, or a
@@ -2053,7 +1703,6 @@ const INERT_KEYS = new Set([
 window.addEventListener('keydown', (e) => {
   if (running) wakeHud();
   if (e.key === 'Escape') {
-    if (fontModalEl && !fontModalEl.classList.contains('hidden')) closeFontModal();
     if (filmstripModalEl && !filmstripModalEl.classList.contains('hidden')) closeFilmstripModal();
     // Close section detail overlay on the seekbar.
     if (renderer?.composer && renderer.composer.selectedSection >= 0) {
@@ -2153,9 +1802,7 @@ updateBtLatencyBtnUI();
 function onSongComplete() {
   running = false;
   hudEl.classList.add('hidden');
-  // Silence audio under the complete panel (otherwise the buffer/SF2 keeps going).
   audioEngine?.pause();
-  synth?.stopAll?.();
 
   lastSongSeed = sim.songSeed;
   if (completeSongNameEl) {
@@ -2172,19 +1819,8 @@ function onSongComplete() {
 /** Restart the last-loaded song. Pass songSeed to pin the world; omit for
  *  whatever is currently in the seed field (or auto if blank). */
 function replaySong({ songSeed } = {}) {
-  if (!lastTimelineData) { window.location.reload(); return; }
-  // Capture buffer before rebuild — startTimeline stops the AudioContext source
-  // via stopTimeline, but must not lose the decoded song for the restart.
-  const buffer = lastAudioBuffer;
-  if (buffer) muteTimelineSynth = true;
-  startTimeline(lastTimelineData, {
-    songSeed: songSeed !== undefined ? songSeed : readPinnedSeed(),
-    playBuffer: buffer || undefined,
-  });
-  if (buffer) {
-    lastAudioBuffer = buffer;
-    audioEngine.playBuffer(buffer, 0);
-  }
+  if (!lastTimelineData || !lastAudioBuffer) { backToTitle(); return; }
+  startTimeline(lastTimelineData, lastAudioBuffer, songSeed ?? readPinnedSeed());
   // Seed field + complete readout stay in sync with the run that just started.
   if (sim?.songSeed != null) {
     lastSongSeed = sim.songSeed;
