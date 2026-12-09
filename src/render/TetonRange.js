@@ -259,23 +259,51 @@ export function clipAlpineLake(ctx, canvas, layout) {
   ctx.clip();
 }
 
+function drawRippledMassif(ctx, layout, plane, time, swell) {
+  const source = readyPlate(MASSIF);
+  if (!source) return;
+  const rowCount = 8;
+  const near = 0.01 * layout.mountainH;
+  const depth = 0.29 * layout.mountainH;
+  for (const { variant, x, y, width, height } of layout.massif.tiles) {
+    const photo = moonlitPlate(panoramaVariant(source, MASSIF, variant));
+    for (let row = 0; row < rowCount; row++) {
+      const u = row / rowCount;
+      // Reflected rows get wider and move farther as they approach the camera.
+      // Every tile shares these offsets so the panorama stays joined.
+      const lineY = plane + near + depth * u ** 1.55;
+      const nextY = plane + near + depth * ((row + 1) / rowCount) ** 1.55;
+      const top = clamp(plane - (nextY - plane) / 0.36, y, y + height);
+      const bottom = clamp(plane - (lineY - plane) / 0.36, y, y + height);
+      if (bottom <= top) continue;
+      const shift = (1 + 7 * swell) * (0.18 + 0.82 * u) * Math.sin(u * 19 - time * 1.6);
+      ctx.drawImage(photo, 0, (top - y) * photo.height / height, photo.width, (bottom - top) * photo.height / height,
+        x + shift, top, width + 0.5, bottom - top);
+    }
+  }
+}
+
 export function drawLakeReflection(ctx, layout, night, {
-  xFrac, color, visibility = 0, energy = 0, time = 0, reducedFlash = false,
+  xFrac, color, visibility = 0, energy = 0, time = 0, reducedFlash = false, ripples = false,
 } = {}) {
   // The lake reflects the same tiles, geometry and travel as the skyline.
   const plane = layout.lakeY + layout.mountainH * 0.012;
   ctx.save();
   ctx.translate(0, plane * 1.36);
   ctx.scale(1, -0.36);
-  ctx.globalAlpha *= 0.24 + 0.08 * clamp01(night);
-  drawTiles(ctx, MASSIF, layout.massif.tiles, 0, true);
+  ctx.globalAlpha *= 0.34 + 0.12 * clamp01(night);
+  if (ripples && !reducedFlash) {
+    drawRippledMassif(ctx, layout, plane, time, clamp01(energy));
+  } else {
+    drawTiles(ctx, MASSIF, layout.massif.tiles, 0, true);
+  }
   ctx.restore();
 
   if (!Number.isFinite(xFrac) || !color || visibility <= 0.02) return;
   const x = clamp01(xFrac) * layout.width;
-  const spread = Math.min(85, layout.width * 0.065);
+  const spread = Math.min(124, layout.width * (0.07 + 0.025 * clamp01(energy)));
   const timePhase = reducedFlash ? 0 : time * 0.85;
-  const gain = clamp01(visibility) * (0.16 + (reducedFlash ? 0.065 : 0.29) * clamp01(energy));
+  const gain = clamp01(visibility) * (0.17 + (reducedFlash ? 0.065 : 0.37) * clamp01(energy));
   const reflection = ctx.createLinearGradient(x - spread, 0, x + spread, 0);
   reflection.addColorStop(0, `${color}00`);
   reflection.addColorStop(0.32, `${color}91`);

@@ -2133,6 +2133,8 @@ export class BiomeManager {
       gain: clamp01((0.60 + 0.40 * dn.night) * this.openingGain * (1 - this.unravel)),
       reducedFlash: this.reducedFlash,
       fullEffects: phenomenaFull,
+      cloud: weather?.cloud01,
+      storm: weather?.storm01,
     };
     if (stageAir) this.stageAtmosphere.drawBeams(ctx, canvas, layout.lakeY, stageAir);
     const tint = ensureContrast(this._rotated(this.lerpCache.get(A.silhouette, B.silhouette, t)), skyHorizonNight, 0.14);
@@ -2169,6 +2171,7 @@ export class BiomeManager {
       energy: this._danceSustain,
       time: this.tSec,
       reducedFlash: this.reducedFlash,
+      ripples: phenomenaFull,
     });
     ctx.translate(0, layout.lakeY - canvas.height * OCEAN_HORIZON_FRAC * waterScale);
     ctx.scale(1, waterScale);
