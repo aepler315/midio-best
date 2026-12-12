@@ -218,296 +218,106 @@ html, body {
 }
 
 /* ── Title screen ─────────────────────────────────────────────────────────── */
+/* The title scene adjusts to the viewport aspect. Restore the 16:9
+   letterbox as soon as the performance takes over the canvas. */
+#app:has(#loader:not(.hidden)),
+#app:has(#auditionPanel:not(.hidden)) { height: 100dvh; }
+#app:has(#loader:not(.hidden)) #stage,
+#app:has(#auditionPanel:not(.hidden)) #stage { object-fit: fill; }
+#loader:not(.hidden) ~ .landscapeHint,
+#auditionPanel:not(.hidden) ~ .landscapeHint { display: none; }
 #loader.titleScreen {
+  --cyan: #96f6ff;
+  padding: 0;
   gap: 0;
-  padding: var(--space-4) var(--space-5) var(--space-3);
   overflow: auto;
-  /* The stage canvas already draws TitleBackdrop (stars, nebula, the trio).
-     An opaque void here was covering that entire living world, so the first
-     impression was a flat card on black instead of a Midio stage. */
-  background: transparent;
-  justify-content: flex-start;
+  background: none;
+  justify-content: space-between;
 }
-
-.titleBg {
-  /* CSS hills/stars are a no-JS fallback only. Once the canvas backdrop is
-     painting, showing both doubles the sky and muddies the glyphs. */
-  display: none;
-}
-
-.titleStars {
-  position: absolute;
-  inset: 0;
-  background-image:
-    radial-gradient(1.2px 1.2px at 8% 18%, rgba(255,255,255,0.85), transparent),
-    radial-gradient(1px 1px at 22% 42%, rgba(255,255,255,0.55), transparent),
-    radial-gradient(1.5px 1.5px at 38% 12%, rgba(255,255,255,0.75), transparent),
-    radial-gradient(1px 1px at 55% 28%, rgba(255,255,255,0.45), transparent),
-    radial-gradient(1.2px 1.2px at 71% 8%, rgba(255,255,255,0.7), transparent),
-    radial-gradient(1px 1px at 84% 36%, rgba(255,255,255,0.5), transparent),
-    radial-gradient(1.4px 1.4px at 92% 16%, rgba(255,255,255,0.65), transparent),
-    radial-gradient(1px 1px at 14% 62%, rgba(255,255,255,0.35), transparent),
-    radial-gradient(1px 1px at 48% 55%, rgba(255,255,255,0.4), transparent),
-    radial-gradient(1.2px 1.2px at 66% 48%, rgba(255,255,255,0.55), transparent),
-    radial-gradient(1px 1px at 6% 78%, rgba(255,255,255,0.4), transparent),
-    radial-gradient(1.2px 1.2px at 33% 86%, rgba(255,255,255,0.5), transparent),
-    radial-gradient(1px 1px at 61% 74%, rgba(255,255,255,0.35), transparent),
-    radial-gradient(1.3px 1.3px at 88% 82%, rgba(255,255,255,0.45), transparent);
-  animation: titleTwinkle 4.5s ease-in-out infinite alternate;
-  opacity: 0.85;
-}
-
-@keyframes titleTwinkle {
-  from { opacity: 0.55; }
-  to { opacity: 1; }
-}
-
-.titleGlow {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(48px);
-  opacity: 0.5;
-  animation: titleDrift 14s ease-in-out infinite alternate;
-}
-.titleGlowA {
-  width: 42vw; height: 42vw; max-width: 420px; max-height: 420px;
-  left: 8%; top: 12%;
-  background: color-mix(in srgb, var(--spec-warm) 60%, transparent);
-}
-.titleGlowB {
-  width: 36vw; height: 36vw; max-width: 360px; max-height: 360px;
-  right: 6%; top: 18%;
-  background: color-mix(in srgb, var(--spec-cool) 55%, transparent);
-  animation-delay: -4s;
-}
-.titleGlowC {
-  width: 50vw; height: 28vw; max-width: 520px; max-height: 280px;
-  left: 28%; bottom: 8%;
-  background: color-mix(in srgb, var(--spec-gold) 32%, transparent);
-  animation-delay: -8s;
-}
-
-@keyframes titleDrift {
-  from { transform: translate(0, 0) scale(1); }
-  to { transform: translate(18px, -22px) scale(1.08); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .titleStars, .titleGlow { animation: none; }
-}
-
-.titleHills {
-  position: absolute;
-  left: 0; right: 0; bottom: 0;
-  height: 28%;
-  background:
-    radial-gradient(ellipse 70% 100% at 20% 100%, #1a1030 0%, transparent 70%),
-    radial-gradient(ellipse 80% 120% at 55% 100%, #120c28 0%, transparent 72%),
-    radial-gradient(ellipse 60% 100% at 85% 100%, #0e1a30 0%, transparent 70%);
-  opacity: 0.9;
-}
-
-/* Shared card language -- .titleCard, .completeCard, and .slskPanel all
-   read as the same family of surface now (same radius/border/blur/shadow
-   recipe), differentiated only by content, not by three near-identical
-   but slightly different purples. */
-.titleCard {
-  position: relative;
-  z-index: 1;
-  width: min(520px, 100%);
-
+.titleHero {
+  margin-top: 10vh;
+  margin-top: 10dvh;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-3);
-  margin: 0 auto var(--space-4);
-  padding: var(--space-5) var(--space-5) var(--space-4);
-  border-radius: var(--radius-lg);
-  background: linear-gradient(165deg, rgba(28, 42, 51, 0.78), rgba(14, 24, 32, 0.82));
-  border: 1px solid var(--border-subtle);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--spec-gold) 6%, transparent) inset,
-    var(--shadow-card),
-    0 0 80px rgba(99, 132, 145, 0.1);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-}
-
-.titleHero {
-  display: flex;
   align-items: center;
-  gap: var(--space-4);
-  text-align: left;
-}
-
-.titleMascot {
-  position: relative;
-  flex: 0 0 72px;
-  width: 72px;
-  height: 88px;
-  filter: drop-shadow(0 0 14px color-mix(in srgb, var(--spec-gold) 45%, transparent));
-  animation: mascotBob 2.8s ease-in-out infinite;
-}
-/* Same angular shard language as Midio's in-game glyph -- the old round
-   gold blob read as a cartoon mascot on a title card for a wireframe world. */
-.mascotShard {
-  position: absolute;
-  inset: 0 10px 8px;
-  background: linear-gradient(165deg, #fcf0d8 0%, var(--spec-gold) 42%, #976c4e 100%);
-  clip-path: polygon(50% 0%, 72% 20%, 80% 48%, 66% 78%, 62% 100%, 50% 88%, 38% 100%, 34% 76%, 20% 48%, 28% 20%);
-}
-.mascotCore {
-  position: absolute;
-  top: 42%;
-  left: 50%;
-  width: 8px;
-  height: 8px;
-  margin: -4px 0 0 -4px;
-  border-radius: 50%;
-  background: #1e282e;
-  box-shadow: 0 0 8px color-mix(in srgb, var(--spec-warm) 70%, transparent);
-}
-
-@keyframes mascotBob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-6px); }
-}
-@keyframes mascotBlink {
-  0%, 92%, 100% { transform: scaleY(1); }
-  95% { transform: scaleY(0.12); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .titleMascot { animation: none; }
-}
-
-.titleBrand { flex: 1; min-width: 0; }
-.titleEyebrow {
-  margin: 0 0 var(--space-1);
-  font-size: 0.72rem;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  color: color-mix(in srgb, var(--spec-gold) 75%, transparent);
+  gap: clamp(20px, 5vh, 56px);
+  color: white;
 }
 #loader.titleScreen h1 {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0;
+  width: min(86vw, 78vh, 880px);
+  display: grid;
+  gap: 0.25em;
   margin: 0;
-  line-height: 0.95;
-  background: none;
-  color: inherit;
-  -webkit-background-clip: unset;
-  background-clip: unset;
+  font-size: min(4vw, 3.5vh, 40px);
+  font-weight: 900;
+  text-transform: uppercase;
+  line-height: 1;
+}
+.titleLogo {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 0 18px rgba(127, 86, 247, 0.52));
 }
 .titleWord {
-  display: block;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.titleWordSuper {
-  font-size: 0.95rem;
-  letter-spacing: 0.28em;
-  color: var(--text-secondary);
-}
-.titleWordMidio {
-  font-size: clamp(2.1rem, 6vw, 2.75rem);
-  letter-spacing: 0.1em;
-  background: linear-gradient(90deg, var(--spec-gold), var(--spec-warm), var(--spec-cool));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  filter: drop-shadow(0 0 18px color-mix(in srgb, var(--spec-warm) 35%, transparent));
-}
-.titleWordWorld {
-  font-size: 1.05rem;
-  letter-spacing: 0.32em;
-  color: color-mix(in srgb, var(--spec-cool) 80%, var(--text-primary));
-}
-.titleTagline {
-  margin: var(--space-3) 0 0;
-  font-size: 0.92rem;
-  line-height: 1.4;
-  color: var(--text-secondary);
-}
-
-/* The game is autoplay -- Midio performs the song himself, and every key
-   that isn't F/J/C/etc. otherwise falls through to an unroled beat-anchor
-   tap (see main.js's keydown handler). Without this line a first-time
-   visitor reaches for arrows/WASD/Space expecting to control him, gets no
-   feedback, and concludes the controls are broken. */
-.titleSub {
-  margin: var(--space-2) 0 0;
-  font-size: 0.78rem;
-  line-height: 1.4;
-  color: var(--text-tertiary);
-}
-.titleSub kbd {
-  display: inline-block;
-  min-width: 1.2em;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface-2);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  color: color-mix(in srgb, var(--spec-gold) 85%, transparent);
-}
-
-#loader #dropzone {
-  border: 1.5px dashed color-mix(in srgb, var(--spec-gold) 35%, transparent);
-  border-radius: var(--radius-md);
-  padding: 0;
-  display: block;
-  cursor: pointer;
-  transition: border-color var(--dur-base) var(--ease-standard), background var(--dur-base), box-shadow var(--dur-base), transform var(--dur-base);
-  background: rgba(255, 255, 255, 0.03);
-  outline: none;
-}
-#loader #dropzone:hover,
-#loader #dropzone:focus-visible {
-  border-color: color-mix(in srgb, var(--spec-gold) 70%, transparent);
-  background: color-mix(in srgb, var(--spec-gold) 6%, transparent);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--spec-gold) 8%, transparent);
-}
-#loader #dropzone.drag {
-  border-color: var(--spec-gold);
-  border-style: solid;
-  background: color-mix(in srgb, var(--spec-gold) 12%, transparent);
-  box-shadow: 0 0 32px color-mix(in srgb, var(--spec-gold) 20%, transparent);
-  transform: scale(1.015);
-}
-.dropzoneInner {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-4) var(--space-5) var(--space-4);
+  justify-content: center;
+  gap: 0.8em;
+  transform: skewX(-9deg);
+  color: #d3e9ff;
+  letter-spacing: 0.58em;
+  text-shadow: 0 0 15px #8277ff;
 }
-.dropIcon {
-  font-size: 1.8rem;
-  line-height: 1;
-  color: var(--spec-gold);
-  text-shadow: 0 0 16px color-mix(in srgb, var(--spec-gold) 55%, transparent);
-  animation: dropNote 2.2s ease-in-out infinite;
+.titleWord::before,
+.titleWord::after {
+  content: "";
+  width: 3em;
+  height: 2px;
+  color: #ae95ff;
+  background: linear-gradient(90deg, transparent, currentColor);
 }
-@keyframes dropNote {
-  0%, 100% { transform: translateY(0) rotate(-6deg); }
-  50% { transform: translateY(-4px) rotate(6deg); }
+.titleWord::before { margin-right: 0.58em; }
+.titleWord::after { transform: scaleX(-1); }
+.titleWord:last-child {
+  letter-spacing: 0.8em;
+  color: #ffcaf7;
+  text-shadow: 0 0 15px #d760ea;
 }
-@media (prefers-reduced-motion: reduce) {
-  .dropIcon { animation: none; }
+.titleWord:last-child::before { margin-right: 0.8em; }
+.titleWord:last-child::before,
+.titleWord:last-child::after { width: 5em; color: #ff96f6; }
+#loader #dropzone {
+  border: none;
+  padding: 0.25rem;
+  align-items: center;
+  gap: 0.75rem;
+  color: #f3eaff;
 }
+#loader .filebtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65em;
+  font-size: clamp(1rem, 2.3vh, 1.4rem);
+  padding: 0.84em 1.9em;
+  background: linear-gradient(115deg, #a4fff5, #9be4ff);
+  border: 1px solid #d6ffff;
+  border-radius: 10px;
+  color: #101033;
+  box-shadow: 0 0 0 4px #90dffd18, 0 6px 30px #619dee55, 0 3px 0 #4895b4;
+  transition: box-shadow 150ms, background 150ms;
+}
+.filebtn svg { width: 1.18em; height: 1.18em; }
+#loader #dropzone:is(:hover, :focus-visible, .drag) .filebtn {
+  background: #cbffff;
+  box-shadow: 0 0 0 4px #90dffd60, 0 6px 34px #619deeab, 0 3px 0 #4895b4;
+}
+#loader #dropzone:focus-visible { outline: 2px solid white; outline-offset: 4px; }
+#loader #dropzone.drag { background: #141038ed; outline: 2px dashed var(--cyan); outline-offset: 12px; }
 .dropPrimary {
-  font-size: 1.05rem;
-  font-weight: 650;
-  color: var(--text-primary);
-}
-.dropSecondary {
-  font-size: 0.78rem;
-  color: var(--text-tertiary);
-  margin-bottom: var(--space-2);
+  font-size: clamp(0.86rem, 1.9vh, 1.1rem);
+  line-height: 1.5;
+  text-shadow: 0 1px 4px #090520, 0 0 16px #090520;
 }
 
 /* Primary/action pill button (file picker, Soulseek search). One recipe
@@ -547,69 +357,76 @@ html, body {
 }
 
 .titleMeta {
+  width: 100%;
+  padding: 2vh 3vw max(3vh, env(safe-area-inset-bottom));
   display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
   align-items: center;
-}
-.titleFlashNote {
-  margin: 0;
-  max-width: 44ch;
-  font-size: 0.76rem;
-  line-height: 1.4;
-  color: var(--text-tertiary);
-}
-.titleFlashNote strong { color: var(--text-secondary); font-weight: 600; }
-#loader .prefRow {
-  margin-top: 0;
+  justify-content: space-between;
   flex-wrap: wrap;
+  color: #cfcee9;
+  font-size: clamp(12px, 1.6vh, 16px);
+  gap: 10px;
+  background: linear-gradient(transparent, #06051cb3 50%);
 }
+#loader .resRow { margin: 0; font-size: inherit; }
+#loader .resRow label { opacity: 1; font-size: 0.9em; font-weight: 600; letter-spacing: .12em; }
+#loader :is(select, .ghostbtn) {
+  font: inherit;
+  min-height: 34px;
+  border: 1px solid #bdaaf84a;
+  border-radius: 7px;
+  background: #26204087;
+  color: #edeaff;
+  padding: 6px 10px;
+}
+#loader option { color: white; background: #17122e; }
+#loader :is(select, .ghostbtn):is(:hover, :focus-visible) { border-color: var(--cyan); }
+#loader button[aria-pressed="true"] { color: var(--cyan); }
+.titleTips { display: flex; gap: 2em; align-items: center; }
+.titleTips kbd {
+  font: 600 1em var(--font-mono);
+  display: inline-block;
+  min-width: 1.8em;
+  padding: 0.3em;
+  margin-right: 2px;
+  border-radius: 5px;
+  color: #e7e1ff;
+  background: #b7a3e81a;
+  border: 1px solid #bdaaf84a;
+}
+
+@media (max-width: 990px) {
+  .titleMeta { flex-direction: column; gap: 8px; }
+}
+@media (orientation: portrait) {
+  .titleHero { margin-top: 13vh; margin-top: 13dvh; }
+  #loader .resRow { max-width: 320px; }
+  #loader :is(select, .ghostbtn) { min-height: 40px; }
+  .titleTap { display: none; }
+}
+@media (max-height: 560px) {
+  .titleHero { margin-top: 6vh; gap: 3vh; }
+  #loader #dropzone { gap: 6px; }
+  #loader .filebtn { padding: 0.55em 1.2em; }
+  .titleMeta { flex-direction: row; padding: 1vh 2vw 2vh; }
+  #loader .resRow label, .titleTap { display: none; }
+  #loader :is(select, .ghostbtn) { padding: 4px; min-height: 30px; }
+  .titleTips { font-size: 11px; }
+}
+@media (max-width: 650px) and (max-height: 560px) {
+  .titleMeta { justify-content: center; gap: 4px; }
+  .titleTips kbd { padding: 1px; }
+}
+@media (max-height: 350px) {
+  #loader #dropzone { flex-direction: row; gap: 14px; }
+  #loader .filebtn, .dropPrimary { font-size: 12px; }
+}
+
 .chipbtn {
   border-radius: var(--radius-pill) !important;
   font-size: 0.78rem !important;
   padding: 5px var(--space-3) !important;
 }
-
-.titleAdvanced {
-  width: 100%;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-3);
-  text-align: left;
-  overflow: hidden;
-}
-.titleAdvanced summary {
-  cursor: pointer;
-  list-style: none;
-  padding: var(--space-2) var(--space-4);
-  font-size: 0.8rem;
-  letter-spacing: 0.04em;
-  color: var(--text-secondary);
-  user-select: none;
-  transition: color var(--dur-fast);
-}
-.titleAdvanced summary::-webkit-details-marker { display: none; }
-.titleAdvanced summary::before {
-  content: '▸ ';
-  color: color-mix(in srgb, var(--spec-gold) 70%, transparent);
-}
-.titleAdvanced[open] summary::before { content: '▾ '; }
-.titleAdvanced[open] summary {
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-}
-.titleAdvanced .sfRow {
-  margin: 0;
-  padding: var(--space-3) var(--space-4) var(--space-1);
-  flex-wrap: wrap;
-  justify-content: center;
-}
-.titleAdvanced .hint {
-  margin: 0;
-  padding: var(--space-1) var(--space-4) var(--space-3);
-  text-align: center;
-}
-.titleAdvanced .hint a { color: color-mix(in srgb, var(--spec-gold) 85%, transparent); }
 
 /* Music-search rows (Jamendo/Soulseek panels) */
 .jamendoRow {
@@ -658,36 +475,6 @@ html, body {
   min-height: 1.2em;
   color: var(--spec-cool) !important;
   opacity: 0.9 !important;
-}
-
-.titleKeys {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--space-2) var(--space-4);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.72rem;
-  color: var(--text-tertiary);
-}
-.titleKeys kbd {
-  display: inline-block;
-  min-width: 1.4em;
-  padding: 1px 6px;
-  margin-right: 3px;
-  border-radius: 4px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface-2);
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  color: color-mix(in srgb, var(--spec-gold) 85%, transparent);
-}
-
-@media (max-width: 540px) {
-  .titleHero { flex-direction: column; text-align: center; }
-  #loader.titleScreen h1 { align-items: center; }
-  .titleCard { padding: var(--space-5) var(--space-4) var(--space-4); }
 }
 
 .sub { opacity: 0.8; margin: 0; }
@@ -1378,12 +1165,45 @@ html, body {
 .filmstripModalPanel { width: min(720px, 92vw); }
 #filmstripModalImg { width: 100%; display: block; background: #000; }
 
-/* --- Audition load screen (font ratings gate the show) --- */
+/* Recording analysis and optional lyric matching */
+#auditionPanel {
+  background: radial-gradient(ellipse at center, #08051de8 10%, #090723a6 72%);
+  color: #eceaff;
+  justify-content: safe center;
+  overflow-y: auto;
+  gap: 1.5vh;
+}
+#auditionPanel > * { flex-shrink: 0; }
+#auditionHeading {
+  margin: 0;
+  font-size: clamp(14px, 2.5vw, 28px);
+  letter-spacing: .16em;
+  color: #d5faff;
+  text-shadow: 0 0 20px #6d78eb;
+}
 #auditionCanvas {
   display: block;
-  margin: var(--space-2) auto;
+  width: min(420px, 90vw, 60vh);
+  height: auto;
   background: transparent;
 }
+#lyricsFields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 1em;
+}
+#lyricsFields :is(input,button) {
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 6px;
+  border: 1px solid #c8bdff80;
+  color: #edeaff;
+  background: #1f183deb;
+  padding: 8px 12px;
+}
+#lyricsFields button:is(:hover, :focus-visible) { border-color: #96f6ff; }
 #auditionBar {
   width: min(420px, 80%);
   height: 6px;
@@ -1396,7 +1216,7 @@ html, body {
   width: 0%;
   height: 100%;
   border-radius: 3px;
-  background: linear-gradient(90deg, var(--spec-cool), var(--spec-gold));
+  background: linear-gradient(90deg, #96f6ff, #c490ff, #ff8fd1);
   transition: width var(--dur-slow) ease;
 }
 
@@ -1487,7 +1307,7 @@ html, body {
 }
 
 /* ── Soulseek search panel ────────────────────────────────────────────────── */
-/* Same card language as .titleCard/.completeCard/.modalPanel now -- it used
+/* Same card language as .completeCard/.modalPanel now -- it used
    to be a visually distinct violet-only block; the accent still comes
    through (border tint, badge colors) without a whole separate palette. */
 .slskPanel {

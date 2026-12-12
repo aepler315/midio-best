@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBackdropLayout, trioLayout, STAR_COUNT, NEBULA_COUNT } from '../src/ui/TitleBackdrop.js';
+import { buildBackdropLayout, titleView, trioLayout, STAR_COUNT, NEBULA_COUNT } from '../src/ui/TitleBackdrop.js';
 
 test('backdrop layout is deterministic for a given seed', () => {
   const a = buildBackdropLayout(1, 1280, 720);
@@ -38,7 +38,7 @@ test('the loading fallback uses faint warm dust and cool reflection clouds', () 
   }
 });
 
-test('the trio stands in the lower band, around the title card rather than under it', () => {
+test('the trio stands below the title and file prompt', () => {
   const w = 1280, h = 720;
   const t = trioLayout(w, h);
   for (const [name, p] of Object.entries(t)) {
@@ -49,4 +49,17 @@ test('the trio stands in the lower band, around the title card rather than under
   // Spread across the stage, not stacked on the card's center.
   assert.ok(t.broshi.x < w * 0.35, 'Broshi stage-left');
   assert.ok(t.midasus.x > w * 0.65, 'Midasus stage-right');
+});
+
+test('the preview keeps its proportions and the cast clear of the controls across screen shapes', () => {
+  for (const [w, h] of [[390, 844], [768, 1024], [844, 390], [1280, 720], [2560, 1080]]) {
+    const view = titleView(w, h);
+    assert.ok(Math.abs(view.width / view.height - w / h) < 1e-6);
+    const { midio, broshi, midasus } = trioLayout(view.width, view.height);
+    assert.ok(midio.y - 62 * midio.scale > 0.5 * view.height);
+    assert.ok(midasus.y + 9 * midasus.scale < broshi.y);
+    assert.ok(broshi.y < 0.83 * view.height);
+    assert.ok(broshi.x - 48 * broshi.scale > 0);
+    assert.ok(midasus.x + 13 * midasus.scale < view.width);
+  }
 });

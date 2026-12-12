@@ -58,6 +58,30 @@ test('detectRhythmOnsets finds periodic kicks and hats, classified correctly', (
   for (const h of hats) assert.equal(h.pitch, 42);
 });
 
+test('hats over a held bass note do not retrigger the kick choreography', () => {
+  const bands = silentBands(400);
+  bands[1].fill(0.8);
+  for (let f = 10; f < 400; f += 40) bands[5][f] = 0.6;
+  const { onsets } = detectRhythmOnsets(bands, bands, 86);
+  assert.equal(onsets.length, 10);
+  assert.ok(onsets.every(event => event.type === 'HAT' && !event.kick));
+});
+
+test('a delayed sub attack under a held chord keeps its initial click timestamp', () => {
+  const bands = silentBands(400);
+  bands[3].fill(1);
+  for (let f = 10; f < 400; f += 40) {
+    bands[5][f] = 0.22;
+    bands[0][f + 1] = 0.4;
+  }
+  const normalized = normalizeBands(bands, 86);
+  // Reproduce a bright initial click followed by a quieter low-band rise.
+  for (let f = 10; f < 400; f += 40) normalized[0][f + 1] *= 0.5;
+  const { onsets } = detectRhythmOnsets(normalized, bands, 86);
+  assert.equal(onsets.length, 10);
+  assert.ok(onsets.every(event => event.frame % 40 === 10 && event.kick));
+});
+
 test('estimateTempo recovers BPM and a confident score from a periodic onset envelope', () => {
   const rate = 86;
   const bpmTrue = 128;
@@ -309,6 +333,18 @@ test('estimateTempo reads a 3/4 waltz (accented downbeat) as 3 beats/bar', () =>
   const tempo = estimateTempo(O, rate, kickFrames);
   assert.equal(tempo.beatsPerBar, 3);
   assert.ok(Math.abs(tempo.barPeriodMs - tau / rate * 1000 * 3) < 5);
+});
+
+test('a three-accent intro does not set the meter of a whole four-beat song', () => {
+  const rate = 80;
+  const O = new Float32Array(rate * 120);
+  const kicks = [];
+  for (let f = 0, beat = 0; f < O.length; f += rate / 2, beat++) {
+    const accent = beat % (f < 20 * rate ? 3 : 4) === 0;
+    O[f] = accent ? 1 : 0.65;
+    if (accent) kicks.push(f);
+  }
+  assert.equal(estimateTempo(O, rate, kicks).beatsPerBar, 4);
 });
 
 test('estimateTempo keeps the 4/4 default when the kick pattern does not clearly favor 3', () => {

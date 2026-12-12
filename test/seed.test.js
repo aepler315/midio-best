@@ -27,3 +27,9 @@ test('resolveSongSeed prefers pinned over timeline', () => {
   assert.equal(resolveSongSeed(conductor, null), auto);
   assert.equal(resolveSongSeed(conductor, 0xDEADBEEF), 0xDEADBEEF);
 });
+
+test('all-numeric eight-digit share codes survive copy and replay', () => {
+  for (const code of [0x00000010, 0x12345678, 0x00000000, 0x99999999]) {
+    assert.equal(parseSeed(formatSeed(code)), code);
+  }
+});

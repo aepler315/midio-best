@@ -6,7 +6,7 @@
 import { flashCompositeOp } from '../ui/Accessibility.js';
 
 const MAX_DABS = 320;
-const LIFE_MS = 3200;
+const LIFE_MS = 1300;
 const SPACING_PX = 8;
 const HUE_STEP_DEG = 16;
 
@@ -56,7 +56,7 @@ export class RainbowBrush {
       // saturates to white fast, and a dense flurry of jumps overlaps a LOT
       // of dabs; this keeps the rainbow hue cycle visible instead of
       // washing out to a pale blob wherever trails pile up.
-      ctx.globalAlpha = 0.4 * (1 - age);
+      ctx.globalAlpha = (reducedFlash ? 0.3 : 0.60) * (1 - age);
       ctx.fillStyle = `hsl(${d.hue},90%,62%)`;
       const x = Math.round(cx - size / 2);
       ctx.fillRect(x, Math.round(d.y - size / 2), size, size);

@@ -37,7 +37,8 @@ import { Lane } from '../core/Casting.js';
  *  version it does not know rather than misreading it, because a bundle
  *  silently decoded under the wrong layout produces a show that is subtly,
  *  inexplicably wrong instead of an error anyone can act on. */
-export const BUNDLE_VERSION = 2;
+// v3 reanalyzes older recordings whose cached bars could accumulate drift.
+export const BUNDLE_VERSION = 3;
 
 const ROLES = [Role.MELODY, Role.RHYTHM, Role.BASS, Role.PAD];
 const LANES = [null, Lane.MIDASUS, Lane.MIDIO, Lane.BROSHI];

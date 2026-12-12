@@ -19,6 +19,9 @@ export function parseSeed(raw) {
   if (raw == null) return null;
   const s = String(raw).trim();
   if (!s) return null;
+  // The share/readout format is always eight hexadecimal characters,
+  // including the occasional code made entirely of decimal digits.
+  if (/^[0-9a-f]{8}$/i.test(s)) return parseInt(s, 16) >>> 0;
   if (/^0x[0-9a-f]{1,8}$/i.test(s)) return (parseInt(s.slice(2), 16) >>> 0);
   if (/^[0-9a-f]{1,8}$/i.test(s) && /[a-f]/i.test(s)) return (parseInt(s, 16) >>> 0);
   if (/^\d+$/.test(s)) return (Number(s) >>> 0);

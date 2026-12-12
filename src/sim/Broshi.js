@@ -2,6 +2,7 @@
 // velocity spring against Midio (no absolute position target), a
 // frequency->anatomy mapping driven by live band energy and note onsets,
 // and a Rabid overlay gated on global track energy.
+import { capFlashAlpha, flashCompositeOp } from '../ui/Accessibility.js';
 import { Role } from '../core/NoteEvent.js';
 import { CHOREO_LEAD_MS, apexHopY, visualNow } from '../core/ChoreoClock.js';
 import { clamp, clamp01, smoothstep, mulberry32, lerp, softRepel1D } from '../utils/math.js';
@@ -20,11 +21,11 @@ const K = 22, C = 3.6; // slightly softer spring so he settles further out
 // He runs POINT, not rear guard: the default set-point is ahead of Midio.
 // (Named D_TRAIL throughout for the spring it feeds; the sign is what
 // changed, not the machinery.)
-const D_TRAIL = 200, D_SURGE = 150;
+const D_TRAIL = 222, D_SURGE = 302;
 // How close to the frame edge he is allowed to get. Roughly his own drawn
 // half-width plus a little air, so he reads as "at the edge of shot" rather
 // than half-cropped by it.
-const EDGE_MARGIN_PX = 70;
+const EDGE_MARGIN_PX = 190;
 
 // Midio always lands at his own fixed screenX -- so the danger zone is a
 // fixed band straddling xRel=0, not a moving target. Keep Broshi's spring
@@ -36,7 +37,7 @@ const EDGE_MARGIN_PX = 70;
 // own wireframe silhouette runs a good deal wider than its physics
 // halfWidth) still read as tangled meshes, not two distinct bodies.
 const KEEPOUT_HALF = 165;
-const RENDER_KEEPOUT_HALF = 150;
+const RENDER_KEEPOUT_HALF = 180;
 // Cap relative speed so a SURGE target jump never hard-teleports him.
 const MAX_XREL_SPEED = 380; // px/s
 const RENDER_KEEPOUT_TAU = 0.09; // soft ease out of Midio's landing column
@@ -45,9 +46,9 @@ const SOFT_REPEL_MIDASUS = 160; // and from Midasus when she flies near
 // Disc spin: a wide vertical turn on a clean combo (mirrors Midio's own
 // flourish trigger), a temporary pair of wings, and the hop they explain.
 const DISC_MS = 420;
-const DISC_TURNS = 2.2;
-const DISC_SCALE_Y_PEAK = 2.0;  // spans the Y-axis -- tall, not wide
-const DISC_SCALE_X_DIP = 0.62;  // narrows as he goes edge-on, like a coin
+const DISC_TURNS = 1;
+const DISC_SCALE_Y_PEAK = 1.17;  // spans the Y-axis -- tall, not wide
+const DISC_SCALE_X_DIP = 0.86;  // narrows as he goes edge-on, like a coin
 const DISC_HOP_H = 46;          // the "sudden vertical-travel inclinement"
 const TAKEOFF_CROUCH_MS = 140;
 const CHEER_TAIL_MS = 600;
@@ -84,7 +85,7 @@ const TONGUE_COOLDOWN_MS = 350;
 // stretches, so low-intensity sections still feel alive.
 const TAIL_BASE_HZ = 1.3, TAIL_CALM_HZ = 0.32;
 const TAIL_BASE_DEG = 9, TAIL_CALM_DEG = 18;
-const DRAW_SCALE = 2.15; // render-only; physics footprint stays the mesh's local span
+const DRAW_SCALE = 2.02; // render-only; physics footprint stays the mesh's local span
 const WEAVE_PX = 6;      // predatory side-to-side drift while trailing
 // BROSHI_BODY+BROSHI_HEAD combined local-space x-span (snout spike to
 // swept tail spike, see meshes.js) -- the only source of truth for his
@@ -127,6 +128,30 @@ const easeOutElastic = (t) => {
   return 2 ** (-10 * t) * Math.sin(((t * 10 - 0.75) * (2 * Math.PI)) / 3) + 1;
 };
 
+// The two lower tips of the original Comet Star alternate stance and
+// recovery. A planted tip travels backward at ground speed for half a
+// stride. During flight the points fold away under the body.
+const STRIDE_PX = 79;
+const FRONT_FOOT = 7, REAR_FOOT = 9;
+
+export function broshiStride(phase, airborne, drive) {
+  const foot = (index, u) => {
+    const home = BROSHI_BODY.vertices[index];
+    const reach = STRIDE_PX * 0.25 / DRAW_SCALE;
+    const swing = u >= 0.5;
+    const advance = swing ? 4 * u - 3 : 1 - 4 * u;
+    const lift = swing ? -(5.4 + drive * 2.2) * Math.sin((u - 0.5) * Math.PI * 2) : 0;
+    return {
+      x: home.x + lerp(advance * reach, index === FRONT_FOOT ? 3.5 : -3, airborne),
+      y: lerp(lift, -4.5, airborne),
+    };
+  };
+  return {
+    front: foot(FRONT_FOOT, phase),
+    rear: foot(REAR_FOOT, (phase + 0.5) % 1),
+  };
+}
+
 export class Broshi {
   /**
    * @param {?Function} opts.hopFilter which events are HIS line to hop --
@@ -136,6 +161,15 @@ export class Broshi {
   constructor(conductor, paramBus, { seed = 555, hopFilter = null } = {}) {
     this.conductor = conductor;
     this.rand = mulberry32(seed);
+    this._dustRand = mulberry32(seed ^ 0x52415054);
+    this._stride = broshiStride(0, 0, 0);
+    this._footfall = null;
+    this._landingMs = -Infinity;
+    this._airPeak = 0;
+    this._stamp = null;
+    this._viewOrigin = 0;
+    this._bass = 0;
+    this._reduced = false;
     this._hopFilter = hopFilter || ((evt) => evt.role === Role.MELODY);
     // Output-latency compensation (ChoreoClock): set by Simulation each
     // step; every decorative envelope below evaluates on the heard clock.
@@ -185,6 +219,7 @@ export class Broshi {
     // ear, so onsets queue and update() promotes them at their heard moment.
     this._kickPending = [];
     this.neckAngle = 0;
+    this._neckPending = [];
     this._neckStartMs = -Infinity;
     this._neckAmp = 0;
 
@@ -245,7 +280,8 @@ export class Broshi {
     this._watchLift = 0; // neck-up tilt while watching Midio fly, render-only
 
     // Barrel roll / pounce / tail-chase state (render-only, like the weave).
-    this.bodyRoll = 0;         // radians added to the whole-glyph rotation
+    this.bodyRoll = 0; // phase of a barrel flourish
+    this.pitch = 0; // actual pose is limited by height above the floor
     this.squashX = 1;
     this.squashY = 1;
     this._rollStartMs = -Infinity;
@@ -310,14 +346,10 @@ export class Broshi {
           this._hueTarget = spectralHue(evt.pitch); // his color tracks his own line, Midasus-style
         }
         this._laneOnsetTimes.push(evt.tMs ?? this._nowMs);
+        this._onHeadBob(evt);
         if (evt.vel >= 0.3) this._onMiniHopTrigger(evt);
       }),
-      // The head still nods to the tune regardless of which line his BODY
-      // answers to -- head to the melody, feet to his own instrument.
-      conductor.on(Role.MELODY, (evt) => {
-        this._onHeadBob(evt);
-        this.burrow.onMelodyOnset(evt);
-      }),
+      conductor.on(Role.MELODY, (evt) => this.burrow.onMelodyOnset(evt)),
     ];
   }
 
@@ -395,9 +427,6 @@ export class Broshi {
   }
 
   _onKick(evt) {
-    this.jawOpen = 1;
-    this._jawUntilMs = -Infinity; // set precisely in update() using nowMs snapshot
-    this._jawKickPending = true;
     // The flash itself is computed closed-form in update() -- kickEnv
     // anchored on the kick's true onset, latency-compensated -- so its
     // shape and phase are exact regardless of dispatch step timing.
@@ -406,15 +435,23 @@ export class Broshi {
   }
 
   _onMiniHopTrigger(evt) {
-    this._hopPending = { vel: evt.vel, pitch: evt.pitch, anchorMs: evt.tMs };
+    // Subdivisions may be delivered together on a slow display. Keep the
+    // first note, or the strongest note in a simultaneous chord.
+    if (!this._hopPending || (evt.tMs === this._hopPending.anchorMs && evt.vel > this._hopPending.vel)) {
+      this._hopPending = { vel: evt.vel, pitch: evt.pitch, anchorMs: evt.tMs };
+    }
   }
 
   _onHeadBob(evt) {
-    this._neckPending = { vel: evt.vel };
+    this._neckPending.push({ vel: evt.vel, tMs: evt.tMs ?? this._nowMs });
   }
 
   update(nowMs, dtSec, midio, energyCurves, worldX, groundY, calmLevel = 0, ensemble = null, groundField = null, particleMul = 1) {
     this._calmLevel = calmLevel;
+    const vNow = visualNow(nowMs, this.visualLagMs);
+    this._reduced = !!ensemble?.reducedFlash;
+    this._beatMs = clamp(ensemble?.beatPeriodMs || this._lastBarPeriodMs / 4, 250, 1200);
+    const passing = Number.isFinite(ensemble?.passingX);
     this._particleMul = particleMul;
     this._ensPhase = ensemble ? ensemble.phase : null;
     this._melt = ensemble ? ensemble.melt : 0;
@@ -424,29 +461,16 @@ export class Broshi {
     // Rare shared transition tumble (see EnsembleDirector.maybeTumble).
     this._tumbleRotX = ensemble ? (ensemble.tumbleRotX || 0) : 0;
     this._tumbleRotY = ensemble ? (ensemble.tumbleRotY || 0) : 0;
-    // The ensemble roams him around the floor: his spring's TRAIL set-point
-    // chases the formation anchor instead of a fixed -140px offset.
-    // Keep the set-point on-frame. The ensemble roams him around the floor,
-    // and -420px of trail puts him off the left edge whenever Midio is
-    // standing anywhere near it -- he "falls back off the screen" and there
-    // is nothing to pull him in, because the spring is happily sitting on
-    // its target. Clamping the TARGET (rather than only the final position)
-    // means the spring never fights a wall it can't see.
+    // Keep the tail clear of the left reserve even during an exchange.
     this._stageW = ensemble && ensemble.stageW > 0 ? ensemble.stageW : this._stageW;
-    const roam = ensemble ? clamp(ensemble.trailX - midio.screenX, -420, 320) : D_TRAIL;
-    // Clamp the set-point in BOTH cases, not just when an ensemble is roaming
-    // him: the fixed -200 default already puts him at screen x=0 whenever
-    // Midio stands at 200, which is the "falls back off the screen" report.
-    // Clamping the TARGET rather than only the drawn position is what stops
-    // the spring from parking against the edge and fighting the backstop
-    // below every frame -- it simply aims somewhere it can actually sit.
+    const roam = Number.isFinite(ensemble?.trailX) ? clamp(ensemble.trailX - midio.screenX, -420, 320) : D_TRAIL;
     const lo = EDGE_MARGIN_PX - midio.screenX;
     const hi = this._stageW - EDGE_MARGIN_PX - midio.screenX;
     this._trailTarget = lo <= hi ? clamp(roam, lo, hi) : roam;
     // Song-relative: RABID_ENTER_G/RABID_EXIT_G now ask "is this the top of
     // THIS song?" -- otherwise he was permanently rabid on a loud master and
     // never once rabid on a quiet one, whatever the arrangement did.
-    const gInstant = energyCurves ? energyCurves.globalEnergyNorm(nowMs, RABID_WEIGHTS) : 0;
+    const gInstant = energyCurves ? energyCurves.globalEnergyNorm(Math.max(0, vNow), RABID_WEIGHTS) : 0;
     this._barEnergyAccum += gInstant;
     this._barEnergySamples++;
 
@@ -466,18 +490,17 @@ export class Broshi {
     // Anticipation crouch: the instant he leaves the ground, a quick coil.
     if (midioAirborne && !this._wasAirborne) this._takeoffCrouchStartMs = nowMs;
 
-    // Cheer on a clean landing: double mini-hop, tail flourish, happy jaw.
-    // Small, cheap, and it should happen often -- that's the companionship.
-    if (justClean) { this._cheerStartMs = nowMs; this.jawOpen = Math.max(this.jawOpen, 0.5); this._jawUntilMs = nowMs + 200; }
-    // The disc spin is NOT part of that. It's a trio-wide flourish cued by
-    // EnsembleDirector.maybeDisc on a section change / drop / milestone and
-    // rate-limited there. It used to ride on justClean, which -- the show
-    // being autoplay, so every landing is clean -- restarted a 420ms spin
-    // every ~500ms and left him permanently rotating.
+    if (justClean && nowMs - this._cheerStartMs >= 4 * this._beatMs) {
+      this._cheerStartMs = nowMs;
+      this.jawOpen = Math.max(this.jawOpen, 0.5);
+      this._jawUntilMs = nowMs + 200;
+    }
     if (ensemble && ensemble.discCue) this._discStartMs = nowMs;
 
-    // Echo hop: a half-beat after ANY landing, he hops right along with him.
-    if (justLanded) this._echoHopAnchorMs = nowMs + Math.max(120, (this._lastBarPeriodMs || 500) / 8);
+    // Answer a landing in a gap in his own line, at most once a bar.
+    if (justLanded && !this._hop && nowMs - this._echoHopAnchorMs >= 4 * this._beatMs) {
+      this._echoHopAnchorMs = nowMs + this._beatMs / 2;
+    }
 
     this._wasAirborne = midioAirborne;
 
@@ -490,11 +513,13 @@ export class Broshi {
     }
     const darting = nowMs < this._dartUntilMs;
 
-    // The heard clock (ChoreoClock): every anchored envelope below -- hop
-    // arc, beat flash -- evaluates against this, not the raw song clock.
-    const vNow = visualNow(nowMs, this.visualLagMs);
-
-    if (this._jawKickPending) { this._jawKickPending = false; this._jawUntilMs = nowMs + 80; this.jawOpen = 1; this.modal.excite(2.6); }
+    while (this._kickPending.length && this._kickPending[0] <= vNow) {
+      this._kickTMs = this._kickPending.shift();
+      this._jawUntilMs = nowMs + 80;
+      this.jawOpen = 1;
+      this.modal.excite(0.65);
+    }
+    this.beatFlash = kickEnv(vNow - this._kickTMs);
     if (this._hopPending) {
       const { vel, pitch, anchorMs } = this._hopPending;
       this._hopPending = null;
@@ -504,10 +529,14 @@ export class Broshi {
       // finishes before the next installs; mid-run triggers just drop.
       if (!this._hop || vNow >= this._hop.anchorMs + this._hop.riseMs) {
         this._startHop(nowMs, vel, pitch, anchorMs);
-        this.modal.excite(0.6 + 1.2 * vel);
+        this.modal.excite(0.18 + 0.3 * vel);
       }
     }
-    if (this._neckPending) { const { vel } = this._neckPending; this._neckPending = null; this._neckStartMs = nowMs; this._neckAmp = 10 + 16 * vel; }
+    while (this._neckPending[0]?.tMs <= vNow) {
+      const event = this._neckPending.shift();
+      this._neckStartMs = event.tMs;
+      this._neckAmp = 6 + 15 * event.vel;
+    }
 
     // --- locomotion FSM ---
     if (this.state === 'SURGE' && nowMs >= this.surgeUntilMs) this.state = 'TRAIL';
@@ -520,18 +549,8 @@ export class Broshi {
     let rawDStar = this.state === 'SURGE' ? D_SURGE : this._trailTarget;
     if (darting && this.state === 'TRAIL') rawDStar = this._trailTarget + 180;
 
-    // Side-crossing discipline: a target that would flip which side of
-    // Midio he sits on only takes effect once he's grounded again -- while
-    // he's airborne, hold the PREVIOUS side's target so the spring isn't
-    // mid-crossing (near xRel=0, right where he'll come down) at the exact
-    // moment of landing.
-    const naturalSide = rawDStar === 0 ? this._lastSide : Math.sign(rawDStar);
-    let dStar = rawDStar;
-    if (midioAirborne && naturalSide !== this._lastSide) {
-      dStar = this._lastSide >= 0 ? Math.abs(rawDStar) : -Math.abs(rawDStar);
-    }
-    // Keep-out: never ask the spring to rest inside the landing column.
-    dStar = keepOutTarget(dStar, this._lastSide);
+    // Only a planned pass is allowed to cross the landing column.
+    const dStar = Math.max(199, rawDStar);
 
     // Iced footing (Traction.js): lost traction is lost damping -- the
     // stiffness (his legs) is untouched but he genuinely can't shed speed,
@@ -551,6 +570,10 @@ export class Broshi {
     if (this.xRelVel > MAX_XREL_SPEED) this.xRelVel = MAX_XREL_SPEED;
     else if (this.xRelVel < -MAX_XREL_SPEED) this.xRelVel = -MAX_XREL_SPEED;
     this.xRel += this.xRelVel * dtSec;
+    if (passing) {
+      this.xRel = ensemble.passingX - midio.screenX;
+      this.xRelVel = 0;
+    }
     if (Math.abs(this.xRel) >= KEEPOUT_HALF) this._lastSide = Math.sign(this.xRel);
 
     // --- Rabid gate ---
@@ -571,9 +594,10 @@ export class Broshi {
       : Math.max(0, this.rho - dtSec / RABID_FADE_SEC);
 
     // --- tongue-lash (BASS band E1) ---
-    const e1 = energyCurves ? energyCurves.sample(1, nowMs) : 0;
+    const e1 = energyCurves ? energyCurves.sample(1, Math.max(0, vNow)) : 0;
+    this._bass += (clamp01(e1) - this._bass) * (1 - Math.exp(-dtSec * 15));
     const s = smoothstep(0.55, 0.80, e1);
-    const tongueCap = 96 * (1 + 0.5 * this.rho);
+    const tongueCap = 22 * (1 + 0.35 * this.rho);
     const cooldownMs = TONGUE_COOLDOWN_MS * (1 - 0.45 * this.rho);
     if (this.tongue.state === 'idle' && nowMs >= this.tongue.cooldownUntilMs && s > 0.05) {
       this.tongue.state = 'extend';
@@ -658,7 +682,8 @@ export class Broshi {
     // anticipating the landing, same shape as the surge pounce.
     const takeoffU = (nowMs - this._takeoffCrouchStartMs) / TAKEOFF_CROUCH_MS;
     const takeoffCrouch = takeoffU >= 0 && takeoffU < 1 ? Math.sin(takeoffU * Math.PI) : 0;
-    this.squashY = 1 - 0.22 * crouch - 0.15 * takeoffCrouch;
+    const coil = this._hop ? 1 - clamp01(Math.abs(this._hop.anchorMs - this._hop.riseMs - 50 - vNow) / 50) : 0;
+    this.squashY = 1 - 0.2 * crouch - 0.08 * takeoffCrouch - 0.16 * coil;
     this.squashX = 1 + 0.16 * crouch + 0.10 * takeoffCrouch;
 
     // --- weather reactions: he answers the sky, not just his hero ---
@@ -708,14 +733,10 @@ export class Broshi {
     if (Math.abs(vNow - this._echoHopAnchorMs) < ECHO_HOP_RISE_MS * 2) {
       this.hopY += apexHopY(vNow, this._echoHopAnchorMs, ECHO_HOP_RISE_MS, ECHO_HOP_H);
     }
-    // Trot: a light stride bounce while his feet are on the ground, so
-    // running never reads as pure gliding.
-    if (!this._hop && this.hopY <= 0.5) {
-      this.hopY += 1.5 * Math.abs(Math.sin(worldX / 38));
-    }
+    this.hopY *= 1 - clamp01(ensemble?.midAirClearance || 0);
 
     // --- head-bob (neck angle) ---
-    const dt = nowMs - this._neckStartMs;
+    const dt = vNow - this._neckStartMs;
     this.neckAngle = dt >= 0 && dt < 600
       ? this._neckAmp * Math.exp(-dt / 180) * Math.sin((2 * Math.PI * dt) / 220)
       : 0;
@@ -723,7 +744,7 @@ export class Broshi {
     this.neckAngle -= this._watchLift * 18;
 
     if (ensemble?.part) {
-      const { lift, bank, squash } = ensemble.part;
+      const { lift = 0, bank = 0, squash = 0 } = ensemble.part;
       this.hopY += lift;
       this.neckAngle += bank;
       this.tailAngle -= bank * 1.5;
@@ -731,40 +752,39 @@ export class Broshi {
       this.squashX *= 1 + squash * .7;
     }
 
+    this.hopY = clamp(this.hopY, 0, 118);
+    // A roll can outlast a short bass hop. Bank into the arc and let
+    // the feet level the body on touchdown instead of continuing to
+    // cartwheel on the ground. Roll and disc phases still flex the pose.
+    const air = smoothstep(0, 46, this.hopY);
+    const descent = this._hop ? clamp((vNow - this._hop.anchorMs) / this._hop.riseMs, -1, 1) : 0;
+    const bank = 0.2 * descent + 0.17 * Math.sin(this.bodyRoll) + 0.11 * Math.sin(this._discRoll);
+    this.pitch = air * clamp(bank, -0.26, 0.26) * (this._reduced ? 0.35 : 1);
+    this._airPeak = Math.max(this._airPeak, this.hopY);
+    const landing = this.hopY < 2 && this._airPeak > 13;
+    if (landing) {
+      this._landingMs = vNow;
+      this._landingWeight = clamp01(this._airPeak / 45);
+      this._airPeak = 0;
+    }
+    const impact = clamp01((vNow - this._landingMs) / 155);
+    const compression = Math.sin(impact * Math.PI) * (this._landingWeight || 0);
+    this.squashY = clamp(this.squashY - 0.16 * compression - 0.05 * this.beatFlash, 0.78, 1.11);
+    this.squashX = clamp(this.squashX + 0.11 * compression, 0.87, 1.18);
+    this.neckAngle = clamp(this.neckAngle, -17, 14);
+
     // --- rabid aura / drool ---
     if (this.rabid) {
       this._droolAccum += 4 * this.rho * this._particleMul * dtSec;
       while (this._droolAccum >= 1) {
         this._droolAccum -= 1;
-        this.drool.spawn({ x: 0, y: 0, vy: 40, life: 0.6 + 0.3 * this.rand() });
+        this.drool.spawn({ x: 0, y: 0, vy: 40, life: 0.35 + 0.2 * this._dustRand() });
       }
     }
 
     this.spittle.step(dtSec, (o, dtt) => { o.x += o.vx * dtt; o.y += o.vy * dtt; o.vy += 400 * dtt; o.age += dtt; return o.age < o.life; });
     this.drool.step(dtSec, (o, dtt) => { o.y += o.vy * dtt; o.age += dtt; return o.age < o.life; });
 
-    // Comet trail: rate scales with speed and rabid-ness, motes drift
-    // behind him (world-relative, since they should stay in place as he
-    // runs on) and fade over ~0.4s.
-    const trailSpeed = Math.abs(this.xRelVel);
-    const trailRate = (4 + 26 * Math.min(1, trailSpeed / 250)) * (1 + 1.2 * this.rho) * this._particleMul;
-    this._trailAccum += trailRate * dtSec;
-    while (this._trailAccum >= 1) {
-      this._trailAccum -= 1;
-      this.trail.spawn({
-        x: -18 - 4 * this.rand(), y: -13 + (this.rand() * 2 - 1) * 5,
-        life: 0.28 + 0.18 * this.rand(),
-      });
-    }
-    this.trail.step(dtSec, (o, dtt) => { o.age += dtt; return o.age < o.life; });
-
-    // Beat flash: the mountains' own kickEnv anchored on the kick's true
-    // onset -- identical shape and phase to the ranges' bounce, and it
-    // peaks when the EAR gets the kick, not when the dispatcher did. Queued
-    // onsets promote at their own heard moments so a newer kick never
-    // orphans one still in flight to the ear.
-    while (this._kickPending.length && this._kickPending[0] <= vNow) this._kickTMs = this._kickPending.shift();
-    this.beatFlash = kickEnv(vNow - this._kickTMs);
     this._nowMs = nowMs;
     this.groundY = groundY;
     this.screenX = midio.screenX + this.xRel;
@@ -775,11 +795,11 @@ export class Broshi {
     // without reaching into underscore-prefixed internals.
     const weave = WEAVE_PX * (1 - 0.5 * this._calmLevel) * Math.sin(this._ensPhase != null ? this._ensPhase : nowMs * 0.006)
       + 3.5 * this.rho * Math.sin(nowMs * 0.031);
-    this.renderX = this.screenX + weave;
+    this.renderX = this.screenX + (passing ? 0 : weave);
     // Soft keep-out on the drawn pose: ease out of Midio's landing column
     // instead of hard-clamping (instant clamp was a visible teleport).
     const renderOff = this.renderX - midio.screenX;
-    if (Math.abs(renderOff) < RENDER_KEEPOUT_HALF) {
+    if (!passing && Math.abs(renderOff) < RENDER_KEEPOUT_HALF) {
       const side = renderOff === 0 ? (this._lastSide < 0 ? -1 : 1) : Math.sign(renderOff);
       const target = midio.screenX + side * RENDER_KEEPOUT_HALF;
       const k = 1 - Math.exp(-dtSec / RENDER_KEEPOUT_TAU);
@@ -807,11 +827,45 @@ export class Broshi {
       if (pushedOut) this.xRelVel = 0;
     }
 
+    // Use his own ground slice, not the slice under Midio a few hundred
+    // pixels back. Dust stays at its world position after the foot lifts.
+    this._viewOrigin = worldX - midio.screenX;
+    const footX = this._viewOrigin + this.renderX;
+    this.groundY = groundField?.heightAt?.(footX) ?? groundY;
+    if (landing) this._stamp = { x: footX, y: this.groundY, at: nowMs };
+    const phase = ((footX / STRIDE_PX) % 1 + 1) % 1;
+    this._stride = broshiStride(phase, smoothstep(1, 18, this.hopY), this._bass);
+    const step = Math.floor(footX * 2 / STRIDE_PX);
+    const stepped = step !== this._footfall && this._footfall != null && this.hopY < 2;
+    this._footfall = step;
+    this.trail.step(dtSec, (o, dt) => {
+      o.age += dt;
+      o.x += o.vx * dt;
+      o.y += o.vy * dt;
+      o.vy += 310 * dt;
+      return o.age < o.life;
+    });
+    if ((stepped || landing) && !this.burrow.active) {
+      const toe = phase < 0.5 ? this._stride.front : this._stride.rear;
+      const count = (landing ? 10 : 2 + this._bass * 3) * this._particleMul * (this._reduced ? 0.45 : 1);
+      for (let i = 0; i < Math.round(count); i++) {
+        this.trail.spawn({
+          x: footX + toe.x * DRAW_SCALE, y: this.groundY - 1,
+          vx: -30 - this._dustRand() * 80, vy: -(landing ? 85 : 44) * (0.45 + this._dustRand() * 0.75),
+          life: 0.15 + this._dustRand() * 0.09 + (landing ? 0.12 : 0),
+        });
+      }
+    }
+
     // Midasus style: ease his spectral color toward his line's latest note,
     // advance the note-slashes, and -- now that his rendered position is
     // known -- throw a fresh slash for any hard hop that just triggered.
     this.hue = easeHueDeg(this.hue, this._hueTarget, 1 - Math.exp(-dtSec / 0.25));
     this.slashes.update(dtSec);
+    if (this._hop && this._hop.anchorMs <= vNow && !this._hop.heard) {
+      this._hop.heard = true;
+      if (this._hop.h >= 32) this._slashPending = Math.min(1, this._hop.h / 50);
+    }
     if (this._slashPending > 0) {
       const bodyY = this.groundY - this.hopY - 30;
       const ang = Math.atan2(-1, this.xRelVel * 0.01); // up-ish, leaning with his drift
@@ -863,9 +917,8 @@ export class Broshi {
     this._hop = {
       anchorMs,
       h: (16 + 26 * vel) * liftMul * (1 - 0.5 * this._calmLevel),
-      riseMs: 80 / Math.sqrt(liftMul),
+      riseMs: Math.min(137, (this._beatMs || 500) * 0.21) / Math.sqrt(liftMul),
     };
-    if (vel > 0.5) this._slashPending = vel; // a hard hop throws a Midasus-style slash
 
     // Hard hops sometimes come with a full barrel roll — likelier (and
     // occasionally doubled) the more rabid he's running. The gate carries a
@@ -888,12 +941,12 @@ export class Broshi {
 
   _spawnSpittle() {
     for (let i = 0; i < 3; i++) {
-      const ang = -0.38 + (this.rand() * 2 - 1) * 0.3; // ~22deg below horizontal, jittered
-      const speed = 80 + 60 * this.rand();
+      const ang = -0.38 + (this._dustRand() * 2 - 1) * 0.3; // ~22deg below horizontal, jittered
+      const speed = 80 + 60 * this._dustRand();
       this.spittle.spawn({
         x: this.tongue.len, y: 0,
         vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed,
-        life: 0.3 + 0.2 * this.rand(),
+        life: 0.3 + 0.2 * this._dustRand(),
       });
     }
   }
@@ -902,7 +955,7 @@ export class Broshi {
    *  truth for his size. Widens on the same pounce-crouch squash frames
    *  his body does. */
   get shadowWidthPx() {
-    return BODY_WIDTH_LOCAL * DRAW_SCALE * this.squashX;
+    return BODY_WIDTH_LOCAL * DRAW_SCALE * this.squashX * Math.min(1.12, this._swell) * this._discScaleX;
   }
 
   draw(ctx, pose, lights = null, focusMul = 1) {
@@ -912,153 +965,159 @@ export class Broshi {
     const y = this.groundY - this.hopY;
 
     ctx.save();
-    // Baseline for FocusDirector's dampening -- everything below that
-    // doesn't explicitly reset globalAlpha inherits this. The two spots
-    // that DO set an absolute value (rho ring, disc wings) multiply
-    // focusMul back in explicitly since an absolute assignment would
-    // otherwise clobber this baseline.
-    ctx.globalAlpha = focusMul;
-    ctx.translate(x, y);
-    ctx.scale(DRAW_SCALE, DRAW_SCALE);
-
-    if (this.rho > 0.02) {
-      ctx.save();
-      ctx.globalAlpha = 0.38 * this.rho * focusMul;
-      ctx.strokeStyle = '#e8f2ff';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (let i = 0; i <= 14; i++) {
-        const ang = (i / 14) * Math.PI * 2;
-        const r = (i % 2 === 0 ? 30 : 21) + (this.rand() * 2 - 1) * 4; // serrated, not round
-        const px = Math.cos(ang) * r, py = -16 + Math.sin(ang) * r * 0.7;
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // tongue (behind head, extends forward/down)
-    if (this.tongue.len > 0.5) {
-      ctx.strokeStyle = 'rgba(200,228,255,0.85)';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.moveTo(6, -16);
-      const midX = 6 + this.tongue.len * 0.55, midY = -16 + this.tongue.len * 0.10;
-      const endX = 6 + this.tongue.len * Math.cos(22 * Math.PI / 180);
-      const endY = -16 + this.tongue.len * Math.sin(22 * Math.PI / 180);
-      ctx.lineTo(midX, midY); // an angular lash, not a soft curve
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
-    }
-    ctx.fillStyle = 'rgba(200,230,255,0.8)';
-    for (const p of this.spittle.active) {
-      ctx.fillRect(6 + p.x - 1, -16 + p.y - 1, 2.4, 2.4); // sparks, not droplets
-    }
-
-    // Comet trail: fading motes behind him, drawn before the body so his
-    // silhouette sits on top of his own tail of light.
-    if (this.trail.active.length) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (const p of this.trail.active) {
-        const u = p.age / p.life;
-        ctx.fillStyle = `hsla(${baseHue},60%,72%,${(1 - u) * 0.55})`;
+    // Keep his outline independent of the focus gate. It attenuates
+    // secondary effects, particularly the dust, sparks and slash.
+    ctx.save();
+    ctx.globalAlpha *= focusMul;
+    ctx.globalCompositeOperation = flashCompositeOp(this._reduced);
+    if (this._stamp) {
+      const u = clamp01((this._nowMs - this._stamp.at) / 260);
+      if (u < 1) {
+        const a = capFlashAlpha((1 - u) * this._landingWeight * 0.82, this._reduced);
+        ctx.strokeStyle = `hsla(${baseHue},91%,75%,${a})`;
+        ctx.lineWidth = 2.5 - 1.5 * u;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 2.2 * (1 - u), 0, Math.PI * 2);
-        ctx.fill();
+        ctx.ellipse(this._stamp.x - this._viewOrigin, this._stamp.y, 9 + 56 * u, 1.5 + 5 * u, 0, 0, Math.PI * 2);
+        ctx.stroke();
       }
-      ctx.restore();
     }
-    ctx.restore(); // done with the ctx.translate-relative aura/tongue/spittle drawing
+    for (const p of this.trail.active) {
+      const fade = 1 - p.age / p.life;
+      const tx = p.x - this._viewOrigin;
+      const size = 4.5 * fade;
+      ctx.fillStyle = `hsla(${baseHue},78%,72%,${capFlashAlpha(fade * 0.72, this._reduced)})`;
+      ctx.beginPath();
+      ctx.moveTo(tx - size * 1.9, p.y);
+      ctx.lineTo(tx + size, p.y - size);
+      ctx.lineTo(tx + size, p.y + size * 0.6);
+      ctx.closePath();
+      ctx.fill();
+    }
+    if (!this._reduced) this.slashes.draw(ctx);
+    ctx.restore();
 
-    // Body/head/jaw/eye as a low-poly wireframe (follow-up item 1): manually
-    // transformed (not via ctx.rotate) so edge angle/length -- and therefore
-    // hue/glow -- actually reacts to the neck-bob and jaw snap.
-    const neckRad = (this.neckAngle * Math.PI) / 180;
-    // bodyRoll tumbles the whole glyph (barrel roll / tail-chase); the
-    // pounce squash coils it. Both render-only, like everything else here.
+    // The head pivots about the throat. Turning the entire body for a
+    // bob used to lift the planted foot and spear the tail into the road.
+    const neckRad = this.neckAngle * Math.PI / 180;
+    const swell = Math.min(1.12, this._swell);
+    const turn = this.pitch;
+    const scaleY = DRAW_SCALE * this.squashY * swell * this._discScaleY;
+    const pivot = 15 * scaleY;
     const group = {
-      tx: x, ty: y, rot: neckRad + this.bodyRoll + this._discRoll,
-      scaleX: DRAW_SCALE * this.squashX * this._swell * this._discScaleX,
-      scaleY: DRAW_SCALE * this.squashY * this._swell * this._discScaleY,
-      rotX: this._tumbleRotX || 0, rotY: this._tumbleRotY || 0,
+      tx: x - Math.sin(turn) * pivot,
+      ty: y - (1 - Math.cos(turn)) * pivot,
+      rot: turn,
+      scaleX: DRAW_SCALE * this.squashX * swell * this._discScaleX,
+      scaleY,
+      rotX: this._reduced ? 0 : 0.38 * Math.sin(this._tumbleRotX || 0),
+      rotY: this._reduced ? 0 : 0.38 * Math.sin(this._tumbleRotY || 0),
     };
+    const throat = BROSHI_HEAD.vertices[5];
+    const joint = applyTransform(throat, group);
+    const head = { ...group, rot: group.rot + neckRad };
+    const movedJoint = applyTransform(throat, head);
+    head.tx += joint.x - movedJoint.x;
+    head.ty += joint.y - movedJoint.y;
+    ctx.save();
+    ctx.translate(head.tx, head.ty);
+    ctx.rotate(head.rot);
+    ctx.scale(head.scaleX, head.scaleY);
+    if (this.tongue.len > 0.5) {
+      ctx.strokeStyle = 'rgba(255,200,144,0.69)';
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.moveTo(24, -14);
+      ctx.lineTo(24 + this.tongue.len * 0.55, -13);
+      ctx.lineTo(24 + this.tongue.len, -14 + this.tongue.len * 0.21);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(255,216,160,0.7)';
+    for (const p of this.spittle.active) ctx.fillRect(24 + p.x, -14 + p.y, 1.4, 1.4);
+    for (const d of this.drool.active) ctx.fillRect(23, -11 + d.y, 1.3, 1.3);
+    ctx.restore();
+
     const bodyHub = BROSHI_BODY.vertices[0];
-    // Crisper raptor glyph: cap melt so the body stays a raptor, not soup.
-    const meltAmt = Math.min(this._melt || 0, 1.2);
     const bodyMeshClean = meltMesh(
       displaceMeshRadial(BROSHI_BODY, bodyHub.x, bodyHub.y, this.modal),
-      bodyHub.x, bodyHub.y, this._nowMs / 1000, meltAmt, 2,
+      bodyHub.x, bodyHub.y, this._nowMs / 1000, Math.min(this._melt || 0, 0.66), 2,
     );
+    // Use local vertices even before the first update, when the mesh
+    // drawer may return the immutable original instead of a scratch copy.
+    const strideMesh = { vertices: bodyMeshClean.vertices.slice(0, BROSHI_BODY.vertices.length), edges: BROSHI_BODY.edges };
+    strideMesh.vertices[FRONT_FOOT] = this._stride.front;
+    strideMesh.vertices[REAR_FOOT] = this._stride.rear;
     const glyphOpts = {
-      satBase: 38 + 18 * this.rho,
-      lightBase: 54 + 14 * this.rho,
+      satBase: 66 + 16 * this.rho,
+      lightBase: 61 + 5 * this.rho, alpha: 1,
+      glowBoost: 19,
       widthBase: 2.2,
-      widthGlow: 2.1,
+      widthGlow: 1.65,
       lights, // Movement VII: celestial + any nearby secondary lights (see LightField.js)
     };
 
     // Modest under-glow — big halos washed him out next to Midio.
-    const glowAlpha = 0.12 + 0.18 * this.rho + 0.22 * this.beatFlash;
+    const glowAlpha = this._reduced ? 0.06 : 0.10 + 0.12 * this.rho + 0.13 * this.beatFlash;
     const glowCenter = applyTransform(bodyHub, group);
     drawGlowHalo(ctx, glowCenter.x, glowCenter.y, 22 * group.scaleX, 18 * group.scaleY, baseHue, glowAlpha, { sat: 36, light: 72 });
 
     // Ink contour under the crisp strokes: silhouette stays sharp.
-    drawMeshPart(ctx, bodyMeshClean, this._bodyRest, group, baseHue, { ...glyphOpts, outline: { widthAdd: 3.2 } });
-    drawMeshPart(ctx, BROSHI_HEAD, this._headRest, group, baseHue, { ...glyphOpts, outline: { widthAdd: 3.0 } });
-    if (this.beatFlash > 0.03) {
+    drawMeshPart(ctx, strideMesh, this._bodyRest, group, baseHue, { ...glyphOpts, outline: { widthAdd: 3.2, color: 'rgba(19,8,32,0.68)' } });
+    drawMeshPart(ctx, BROSHI_HEAD, this._headRest, head, baseHue, { ...glyphOpts, outline: { widthAdd: 3, color: 'rgba(19,8,32,0.68)' } });
+    if (this.beatFlash > 0.03 && !this._reduced) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      drawMeshPart(ctx, bodyMeshClean, this._bodyRest, group, baseHue, {
-        alpha: 0.45 * this.beatFlash, satBase: 60, lightBase: 70, widthBase: 2.0,
+      drawMeshPart(ctx, strideMesh, this._bodyRest, group, baseHue, {
+        alpha: 0.21 * this.beatFlash, satBase: 60, lightBase: 70, widthBase: 2.0,
       });
       ctx.restore();
     }
 
     const jawTip = BROSHI_JAW.vertices[1];
     const jawMesh = { vertices: [BROSHI_JAW.vertices[0], { x: jawTip.x, y: jawTip.y + this.jawOpen * 10 }], edges: BROSHI_JAW.edges };
-    drawMeshPart(ctx, jawMesh, this._jawRest, group, baseHue + 12, {
+    drawMeshPart(ctx, jawMesh, this._jawRest, head, baseHue + 12, {
       satBase: 28, lightBase: 58, widthBase: 1.5, outline: true,
     });
 
-    const tailRad = (this.tailAngle * Math.PI) / 180;
+    const tailRad = (clamp(this.tailAngle, -15, 33) * Math.PI) / 180;
     const [tailBase, tailTip0] = BROSHI_TAIL.vertices;
     const tdx = tailTip0.x - tailBase.x, tdy = tailTip0.y - tailBase.y;
     const tailTip = {
       x: tailBase.x + tdx * Math.cos(tailRad) - tdy * Math.sin(tailRad),
       y: tailBase.y + tdx * Math.sin(tailRad) + tdy * Math.cos(tailRad),
     };
+    // Fold the tip in before a low tail sweep digs into the floor.
+    const tailDrop = applyTransform(tailTip, group).y - this.groundY;
+    if (tailDrop > 0) {
+      const jointY = applyTransform(tailBase, group).y;
+      const retract = clamp01(tailDrop / Math.max(1, this.groundY + tailDrop - jointY));
+      tailTip.x = lerp(tailTip.x, tailBase.x, retract);
+      tailTip.y = lerp(tailTip.y, tailBase.y, retract);
+    }
     const tailMesh = { vertices: [tailBase, tailTip], edges: BROSHI_TAIL.edges };
     drawMeshPart(ctx, tailMesh, this._tailRest, group, baseHue - 8, {
-      satBase: 30, lightBase: 50, widthBase: 1.6, outline: true,
+      satBase: 55, lightBase: 55, widthBase: 1.6, outline: true,
     });
 
     // Rabid lights the eye white-hot rather than switching to predatory red.
-    const eyeLit = this.rho > 0.3;
-    drawMeshPart(ctx, BROSHI_EYE, this._eyeRest, group, baseHue, {
-      satBase: 28, lightBase: eyeLit ? 90 : 22, alpha: eyeLit ? 0.55 + 0.4 * this.rho : 0.95,
-      widthBase: 1.4,
+    const eyeLit = this.rho > 0.3 || this.beatFlash > 0.3;
+    const socket = applyTransform(BROSHI_EYE.vertices[0], head);
+    ctx.fillStyle = '#28162b';
+    ctx.beginPath();
+    ctx.arc(socket.x, socket.y, 5.4, 0, Math.PI * 2);
+    ctx.fill();
+    drawMeshPart(ctx, BROSHI_EYE, this._eyeRest, head, baseHue, {
+      satBase: 28, lightBase: eyeLit ? 90 : 58, alpha: 0.97,
+      widthBase: 0.9, widthGlow: 0.38, glowBoost: 10,
     });
 
-    // Disc-spin wings: sprout only for the move's duration, folding back
-    // out as it ends -- they exist to explain the hop, not as a permanent
-    // feature. Rotate with the spin like the body does, but scale UNIFORMLY
-    // (DRAW_SCALE, not group.scaleX/Y) -- the body's own scale is wildly
-    // asymmetric during the disc (tall, pinched narrow), and reusing it here
-    // would squash the wingspan down to an unreadable sliver instead of a
-    // wide, angled span reaching out from the spin.
-    if (this._discWings > 0.02) {
+    // Translucent fins unfold only during his aerial turn.
+    if (!this._reduced && this._discWings > 0.02) {
       const w = this._discWings;
       ctx.save();
-      ctx.translate(x, y);
+      ctx.translate(group.tx, group.ty);
       ctx.rotate(group.rot);
       ctx.scale(DRAW_SCALE, DRAW_SCALE);
-      // Lightness kept well under the body's own near-white wireframe --
-      // at ~85% the hue barely reads at all, and the membrane vanished into
-      // "more wireframe" instead of standing out as its own translucent
-      // panel.
-      ctx.globalAlpha = 0.6 * w * focusMul;
+      ctx.globalAlpha *= 0.28 * w * focusMul;
       ctx.fillStyle = `hsla(${baseHue},75%,62%,0.6)`;
       ctx.strokeStyle = `hsla(${baseHue - 10},85%,80%,1)`;
       ctx.lineWidth = 2.2 / DRAW_SCALE;
@@ -1078,20 +1137,6 @@ export class Broshi {
       ctx.restore();
     }
 
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(DRAW_SCALE, DRAW_SCALE);
-    for (const d of this.drool.active) {
-      ctx.fillStyle = 'rgba(150,220,255,0.7)';
-      ctx.beginPath();
-      ctx.arc(12, -16 + d.y, 1.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
     ctx.restore();
-
-    // Midasus-style note slashes: bright additive cuts along his hops, drawn
-    // last in absolute space so they read over his silhouette.
-    this.slashes.draw(ctx);
   }
 }

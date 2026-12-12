@@ -1,8 +1,10 @@
 # Super Maudio World
 
-Super Maudio World is an audio-driven rhythm side-scroller. Play a recording and watch Midio, Broshi, and Midasus perform through a Teton landscape shaped by the song. The browser analyzes the recording, builds the show, and plays the original mix. The cast moves automatically. Beat taps are optional.
+Super Maudio World is an audio-driven rhythm side-scroller. Play a recording and watch Midio, Broshi, and Midasus perform on a luminous geometric stage shaped by the song. The browser analyzes the recording, builds the show, and plays the original mix. The cast moves automatically. Beat taps are optional.
 
-[Play at supermaudio.com](https://supermaudio.com/)
+[Play at supermaudio.com](https://supermaudio.com/) · [See the performance and historical sources](MIDIO_BEST.md)
+
+![Three wireframe performers in flight over a violet runway](docs/performance/ensemble.webp)
 
 ## Play a song
 
@@ -30,8 +32,9 @@ The **Stage** setting changes the internal render resolution. It defaults to 108
 ## How the show follows the music
 
 - **Analysis and casting.** The audio pipeline separates the mix into seven frequency bands and estimates onsets, tempo, downbeats, pitch, and harmony. Bass parts favor Broshi, clean melodies favor Midasus, and lead parts favor Midio. The conductor schedules moves against the audio clock so their accents land with the recording. Low-confidence tempo estimates fall back to kick-driven timing.
-- **Landscape and weather.** Playback builds a song-specific palette and effects on **The Range**, the Teton-based landscape. Songprint's harmonic measurements shape the silhouette and spacing of the mountain plates. Recording-level measurements guide cloud cover, wind, precipitation, and the moon's motion. Section and lyric analysis help vary the show across musical phrases.
-- **Stage lighting.** Strong kicks light the stage beams and basin mist. Sustained energy brings out the aurora, while separate spectral bands light parts of the actual mountain crest. The lake catches the sun and moon, and strong landings send dust and light along the terrain. Reduced flash and the performance governor trim optional effects.
+- **The trio.** Lead attacks open Midio’s facets. Low notes change Broshi’s stride and launch bounds. Harmony and held tones steer Midasus and the satellites. The score reserves room for exchanges and brings the trio together at returning choruses and the song’s apex.
+- **Landscape and weather.** Four parallax ranges, a dancing seven-band horizon, a second celestial ridge and a refracted mirage move at different rates. Songprint, the current key and section changes guide the light and weather.
+- **Stage lighting.** A backed moon occludes the starfield. Beams follow the cast from the celestial anchor. Contact shadows, dust, landing rings and reflected light tie both runners to the runway. Adaptive rendering reduces optional passes and backing resolution under load.
 - **Rendering.** Canvas 2D composes the world and performers. `?renderer=webgl` enables a WebGL2 post-processing overlay with a Canvas fallback. `?dev=1` enables the backtick debug overlay and the `V` shortcut for the optional vision loop.
 
 ## Run locally
@@ -51,9 +54,12 @@ The local Node server also exposes the development music bridge under `/api/soul
 
 ```sh
 npm run build
+npm run build:portable
 ```
 
-The build stages `index.html`, `src/`, and the SoundFont files and generated manifest under `_site/`. Serve `_site/` over HTTP to check the static output. The separate [`polygon/` workspace](polygon/README.md) has its own dependencies and build commands.
+Open `_portable/Super-Maudio-World.html` directly in a current browser to play offline. The single file contains both analysis workers. It starts with lyric lookup off and includes no music. On either build, the decoded recording determines the default seed. Add `?seed=A3F0C12B` to pin one.
+
+The static build stages `index.html`, the browser runtime and the generated SoundFont manifest under `_site/`. It excludes the legacy demo, synthesis modules and photographic terrain. Serve `_site/` over HTTP to check the static output. The separate [`polygon/` workspace](polygon/README.md) has its own dependencies and build commands.
 
 GitHub Pages publishes [supermaudio.com](https://supermaudio.com/) from **GitHub Actions**. The [Pages workflow](.github/workflows/static.yml) runs on pushes to `main` or via manual dispatch. It adds `CNAME` and `.nojekyll` to the staged directory, uploads one artifact per run attempt, waits for the uploaded ID to be visible, then deploys that artifact. Keep the publishing source set to GitHub Actions and the upload pointed at `_site/`.
 
@@ -76,7 +82,7 @@ node tools/gen-test-wav.mjs ../midio-smoke.wav 120 20
 npm start
 ```
 
-In the player, confirm the recording advances after analysis, the Teton stage renders, the seekbar works, and selecting the recording again starts a new session. Use **Timed lyric grounding off** to make the smoke check independent of LRCLIB. The WAV generator lets you exercise the same input path without relying on an external recording.
+In the player, confirm the recording advances after analysis, the geometric ridges and all three performers render, the seekbar works, and selecting the recording again starts a new session. Use **Timed lyric grounding off** to make the smoke check independent of LRCLIB. The WAV generator lets you exercise the same input path without relying on an external recording.
 
 ## Project layout
 

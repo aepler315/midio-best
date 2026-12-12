@@ -1,7 +1,7 @@
 import {
-  preloadTetonRange, tetonLayout, drawTetonMidrange, drawTetonMassif,
-  drawLodgepoleSpur, clipAlpineLake, drawLakeReflection, drawTetonGround, drawTetonRefraction,
-} from '../render/TetonRange.js';
+  drawGeometricLayer, drawFataMorgana, drawHorizonEQ, projectCelestial, ridgeEnvelope, skyInk,
+  groundInk, drawRunway,
+} from './GeometricRange.js';
 import { drawAlpineSkyLight } from '../render/AlpineSkyLight.js';
 import { songprintTerrainProfile } from './SongprintTerrain.js';
 // Orchestrates the 8-layer parallax contract (spec §4.1.1), biome
@@ -10,7 +10,7 @@ import { songprintTerrainProfile } from './SongprintTerrain.js';
 // this file is the one place that knows how to render the contract.
 import { BIOMES } from './BiomeProfiles.js';
 import { alpineLight } from './AlpineLight.js';
-import { generateSilhouette, drawTiledStrip } from './SilhouetteGenerator.js';
+import { generateSilhouette } from './SilhouetteGenerator.js';
 import {
   extractRidgePortrait, lithologyFromShares, landformWindow, relEnergyLadder, snowLine01For,
 } from './RidgePortrait.js';
@@ -34,7 +34,7 @@ import { ChaosRibbon } from './ChaosRibbon.js';
 import { ReactionDiffusion } from './ReactionDiffusion.js';
 import { decorateStrip } from './Landmarks.js';
 import {
-  DANCE_LAYERS, DANCE_COL_W, danceOffset, columnHeight01At, ridgeBakedCrestY, kickEnv, ridgeKickEnv, spectrumBars, orogenyHeightMul,
+  DANCE_LAYERS, columnHeight01At, ridgeBakedCrestY, kickEnv, ridgeKickEnv, spectrumBars, orogenyHeightMul,
   pullbackHeightMul,
   mountainStripDrawHeight, ridgeSwell01, FAR_DANCE_LAYER,
   massifDrawHeight, massifRidgeHeight01, massifRidgeJagPx, massifClearing01,
@@ -42,7 +42,7 @@ import {
   massifEqStep,
 } from './MountainChoreo.js';
 import {
-  ridgeYSmooth, danceOffsetSmooth, danceScaleSmooth, danceScaleRamp, assignBandFeatures, geoCrestOffset,
+  ridgeYSmooth, danceOffsetSmooth, danceScaleRamp, assignBandFeatures, geoCrestOffset,
 } from './GeoCrest.js';
 import { occludedSpans, hillCurve } from './ConnectorHills.js';
 import { strataBeds } from './RockStrata.js';
@@ -68,22 +68,19 @@ import {
 } from './StarCatalogue.js';
 import { CHARACTER_SCHEMES } from './dna/ShapeGrammar.js';
 import {
-  islands, ships, seaLifeSchedule, monsterSchedule, tsunamiSchedule,
+  tsunamiSchedule,
   tsunamiActive, tsunamiProgress, tsunamiRowFrac, tsunamiPerspectiveScale,
   tsunamiCenterX, tsunamiLift, tsunamiDepthLift, tsunamiProfile, sprayFlecks,
-  fishArcY, serpentHumpY,
-  wrappedOffset, OCEAN_LIFE_WRAP_PX, OCEAN_LIFE_RATIO, TSUNAMI_WIDTH_PX,
+  TSUNAMI_WIDTH_PX,
   tsunamiHeightScale, TSUNAMI_OVERTOP_SCALE,
   tsunamiWithdrawalActive, tsunamiWithdrawal01,
 } from './OceanLife.js';
 import { ConstellationWeaver } from './ConstellationWeaver.js';
 import { SpaceRidge } from './SpaceRidge.js';
 import { SkyEnsemble } from './SkyEnsemble.js';
-import { FarVignettes } from './FarVignettes.js';
-import { NearField, NEARFIELD_RATIO } from './NearField.js';
 import { GroundScatter, SCATTER_RATIO } from './GroundScatter.js';
 import { flameFlicker, smokeDrift } from './Wildfire.js';
-import { castBiomes, classifyTransition, intensityBudget } from './Dramaturgy.js';
+import { castBiomes, classifyTransition, intensityBudget, dayArc } from './Dramaturgy.js';
 import { cycleMs as dayNightCycleMs, dayNight, celestialYFracFor, celestialXFracFor, horizonFade, sunScreenFrac, cyclePhase01 } from './DayNight.js';
 import { drawSongprintSky, moonOrbit, supportsSkyWeather } from './SkyWeather.js';
 import { fuseSections } from '../lyrics/SectionFusion.js';
@@ -108,12 +105,12 @@ import { CodaDirector } from '../sim/CodaDirector.js';
 import { capFlashAlpha } from '../ui/Accessibility.js';
 import { superformula, ModalRing } from '../render/oscillators.js';
 import {
-  computeLight, groundGlowLights, rimGain, CELESTIAL_DEFAULT_XFRAC,
+  computeLight, groundGlowLights, CELESTIAL_DEFAULT_XFRAC,
 } from '../render/LightField.js';
 import {
   clamp, clamp01, smoothstep, mulberry32, hashSeed, lerpHue, lerp,
 } from '../utils/math.js';
-import { LerpCache, rotateHueHex, hexToRgb, rgbToHsl } from '../utils/color.js';
+import { LerpCache, rotateHueHex, hexToRgb, rgbToHsl, hexLerp } from '../utils/color.js';
 import { spectralShiftDeg, easeSpectralShift } from '../render/spectral.js';
 import { Role } from '../core/NoteEvent.js';
 import { FLAT_WEIGHTS } from '../audio/bands.js';
@@ -129,22 +126,12 @@ const LAYER_RATIOS = { L1: 0.05, L2: 0.10, L3: 0.18, L4: 0.30, L5: 0.65, L6: 1.0
 // catalogue has to cover every pixel that can ever be sky.
 const STAR_SKY_FRAC = 1;
 const STAR_CATALOGUE_COUNT = 560;
-const TETON_TRAVEL_MULTIPLIER = 2.15;
-const TETON_TWILIGHT_FLOOR = 0.72;
-const TETON_SUN_ALPHA = 0.38;
 // Aerial perspective per parallax layer: how far each range's own fill is
 // pulled toward the sky-horizon color before it is drawn. L5 is the
 // nearest range and keeps the biome's authored silhouette color exactly;
 // L2 is the furthest and sits nearly half way to the sky. See the
 // layerTint() comment in draw() for why this exists.
 const AERIAL_PULL = { L2: 0.46, L3: 0.29, L4: 0.13, L5: 0 };
-// Crest rim (Stage 3 of the mountain overhaul): the backlit skyline edge
-// used to be L4/L5-only, so the two BIGGEST ranges on screen got the LEAST
-// depth treatment of the stack. Extended to L2/L3 at reduced,
-// depth-appropriate alpha -- full strength stays reserved for the near
-// anchors so the crest rim itself still reads as a depth cue, not a flat
-// outline repeated at every layer.
-const CREST_RIM_ALPHA = { L2: 0.35, L3: 0.55, L4: 1, L5: 1 };
 // Cast shadow (Stage 5 of the mountain overhaul): a near range darkens the
 // already-drawn farther range in a band just above its own crest. Capped
 // low -- this is a subtle depth cue between adjacent ranges, not a hard
@@ -179,10 +166,6 @@ const STRATA_DARKEN = 0.055;
 // before the ground is at its own full color. Kept lighter than any range's
 // AERIAL_PULL -- the ground is the NEAREST thing in the scene, so it should
 // only lose color right at the horizon where it meets the ranges.
-// Crest rim: how far the biome's accent is dragged toward the light's own
-// color, and how many stops the falloff gradient gets. Nine is well past the
-// point where the ramp is visually smooth; the falloff is quadratic and the
-// stroke is at most 7.5px wide, so nothing here needs fine resolution.
 // Snow cap opacity at the summit, fading to nothing at the snow line. Snow is
 // the brightest thing that can appear on a range, and a range must stay darker
 // than the sky it is silhouetted against -- aerial perspective moves a distant
@@ -206,8 +189,6 @@ const FG_SWELL_DARKEN = 0.30;
 const FG_SWELL_ALPHA = 0.86;
 const FG_SWELL_EDGE_ALPHA = 0.42;
 const SNOW_ALPHA = 0.34;
-const RIM_LIGHT_MIX = 0.35;
-const RIM_GRADIENT_STOPS = 8;
 const GROUND_AERIAL_ALPHA = 0.34;
 const GROUND_AERIAL_FALLOFF = 0.38;
 // Aerial perspective, optical half: how much each layer's strip bake is
@@ -380,7 +361,7 @@ const ACHROMATIC_SAT_THRESHOLD = 0.08;
 // can swing (degrees). Bounded so a section reads as "the chorus color"
 // without leaving the biome's own palette behind. Layered on top of
 // KeyDirector's key-driven rotation via _rotated.
-const FORM_HUE_BIAS_MAX = 13;
+const FORM_HUE_BIAS_MAX = 40;
 const FORM_HUE_TAU_SEC = 1.5; // section changes glide their hue, never snap
 // Lyric-structure intensity-budget multiplier by section kind (SectionFusion) --
 // a chorus/bridge reads louder, an intro/outro settles. Unrecognized/absent
@@ -390,8 +371,9 @@ const OCEAN_WATER_BLUE = '#3ec8f5'; // vivid teal-cyan sea (ocean vibe first)
 const NIGHT_SKY_COLOR = '#060814'; // near-black space, slightly cool
 const SPACE_NEBULA_A = '#1a2850'; // deep indigo wash
 const SPACE_NEBULA_B = '#2a1860'; // violet space dust
-const MOON_COLOR = '#c5cedc';
-const MOON_SHADOW_COLOR = '#171d2a';
+const moonRadius = (stage, anchor) => Math.max(14, stage.height * 0.0361) * anchor.scale;
+const MOON_COLOR = '#ffeeff';
+const MOON_SHADOW_COLOR = '#271545';
 /** How hard the moon's phase is pushed through exact quarter. Above 1 makes
  *  the curve steep at the midpoint and flat at the ends, so the disc spends
  *  its time as a crescent or a gibbous -- shapes with a visible curve to the
@@ -458,14 +440,16 @@ export class BiomeManager {
     this.customBiome = customBiome || null;
     this.world = getWorld(worldId || DEFAULT_WORLD_ID);
     this.worldId = this.world.id;
-    this.tetonTerrain = this.world.kind === 'alpine' ? songprintTerrainProfile(songprint) ?? { seed: songSeed } : null;
+    this.songTerrain = this.world.kind === 'alpine' ? songprintTerrainProfile(songprint) ?? { seed: songSeed } : null;
     // Palettes live on the world. Alpine keeps the stock biomes (+ optional
     // MIDI-derived custom). City worlds bring their own night palettes and
     // ignore the alpine custom biome so a generated mountain skin never
     // paints itself onto a skyline.
-    this.profiles = this.world.palettes.map(alpineLight);
+    // Keep the recording's full chroma on the geometric stage.
+    this.profiles = this.world.kind === 'alpine'
+      ? this.world.palettes.slice() : this.world.palettes.map(alpineLight);
     if (customBiome && this.world.kind === 'alpine') {
-      this.profiles.push(alpineLight(customBiome));
+      this.profiles.push(customBiome);
     }
     this._lastSectionIdx = null;
     // Distant wave (DistantWave.js): how buried L2 currently is, whether the
@@ -630,6 +614,8 @@ export class BiomeManager {
     this._danceKickAmp = 0;
     this._danceWorldX = 0;
     this._landscapeX = 0;
+    this.celestialAnchor = null;
+    this._ridgeRhythm = null;
     this.fever = 0; // player fever (Simulation.fever.level): cranks the dance and the runners
     // Parallel-universe drift (ParallelUniverseDirector, set externally each
     // step): cosmetic-only per-section variation. Neutral until the first shift.
@@ -691,14 +677,6 @@ export class BiomeManager {
     // Planets + astral artifacts: seeded per song/biome, drawn behind the
     // celestial so the sun/moon and ranges occlude them naturally.
     this.skyEnsemble = new SkyEnsemble(songSeed, durationMs);
-    // Far-distance vignettes: rare seeded scenes (aliens at dinner, a cloud
-    // whale...) witnessed way out between the L2 and L3 ranges.
-    this.farVignettes = new FarVignettes(songSeed);
-    // Near-field foreground occluders: the mirror image of farVignettes at
-    // the OTHER end of the depth stack -- huge biome-landmark silhouettes
-    // sweeping past faster than the characters, close enough to occlude
-    // them. Drawn in drawForeground(), after everything else.
-    this.nearField = new NearField(songSeed);
     this.groundScatter = new GroundScatter(songSeed);
 
     this._buildSchedule(conductor.barGrid, energyCurves, durationMs, songSeed, lyricSections, structure, conductorSchedule);
@@ -715,17 +693,8 @@ export class BiomeManager {
     // MIDI custom biome: alpine only — city worlds keep their own palettes.
     if (this.customBiome && this.world.kind === 'alpine') this.loadCustom(this.customBiome);
 
-    // Ocean ecosystem: islands + ships sit on the water always; sea life,
-    // the rare monster, and tsunamis (anchored on the song's loudest bars)
-    // are the phenomena-gated extras.
-    this._islands = islands(hashSeed(`${songSeed}:islands`), 7);
-    this._ships = ships(hashSeed(`${songSeed}:ships`), 5);
-    this._seaLife = seaLifeSchedule(hashSeed(`${songSeed}:sealife`), durationMs, { minGapMs: 3500, maxGapMs: 9000 });
-    this._seaLifeIdx = 0;
-    this._monsters = monsterSchedule(hashSeed(`${songSeed}:monster`), durationMs);
-    this._monsterIdx = 0;
+    // Keep the sea's musical swell. Leave its surface clear of props.
     this._tsunamis = tsunamiSchedule(hashSeed(`${songSeed}:tsunami`), durationMs, this._oceanHotspotMs || []);
-    this._tsunamiIdx = 0;
     this._tsunamiFlecks = sprayFlecks(hashSeed(`${songSeed}:tsunamispray`));
     this.mandala = new Mandala(songSeed);
     this.cymatics = new CymaticField(songSeed);
@@ -746,7 +715,7 @@ export class BiomeManager {
     this._farShoreRecipe = farShoreRecipe(hashSeed(`${songSeed}:farshore`));
     // The fata morgana: a pale, jagged, snow-capped mirage range hovering at
     // the same horizon, layered on top of the far shore's dark mass (see
-    // _drawMirage).
+    // drawFataMorgana).
     this._mirageRecipe = mirageRecipe(hashSeed(`${songSeed}:mirage`));
     this.lightRig = new LightRig(songSeed);
     this.stageAtmosphere = new StageAtmosphere(songSeed);
@@ -781,10 +750,10 @@ export class BiomeManager {
     // steps before rotating so the LerpCache-style cache below stays hot.
     this.paletteRotation = 0;
     this._rotationCache = new Map();
-    // Follow key changes with a small, eased shift in atmospheric color.
+    // Restore the full pitch-color wheel for the geometric world.
     // The performers can traverse the whole pitch-color wheel.
     this.tonic = null;
-    this.spectralAmount = 0.14;
+    this.spectralAmount = this.world.kind === 'alpine' ? 1 : 0.14;
     this._specShift = 0;       // eased degrees, read by _rotated
     this._specShiftTarget = 0;
     // Song-form recognition (SongForm): the active section's structural
@@ -816,6 +785,7 @@ export class BiomeManager {
     this._unsub = [
       conductor.onBar(() => { this._scanlineActive = true; this._scanlineY = 0; this.cymatics.onBar(); }),
       conductor.on(Role.RHYTHM, (evt) => {
+        this._ridgeRhythm = evt;
         if (!evt.kick) return;
         this._pylonFlash = 1;
         this._danceKickMs = evt.tMs;
@@ -1135,10 +1105,16 @@ export class BiomeManager {
     }
 
     const seenLabels = new Set();
+    const visits = new Map();
     this.sections.forEach((s, i) => {
       s.label = labels[i];
       s.profile = biomeByLabel.get(labels[i]);
-      s.hueBias = hueByLabel.get(labels[i]);
+      const occurrence = visits.get(s.label) || 0;
+      visits.set(s.label, occurrence + 1);
+      // A returning phrase keeps its harmonic family and opens a little
+      // further on each visit. Computed once, so seeking cannot add visits.
+      s.reprise = Math.min(occurrence, 3);
+      s.hueBias = hueByLabel.get(labels[i]) + s.reprise * 9;
       s.meanEnergy = meanEnergies[i];
       s.shape = shapes[i];
       s.relEnergy01 = relEnergyByLabel.get(labels[i]) ?? 0.5;
@@ -1340,7 +1316,11 @@ export class BiomeManager {
   _rebuildStrips() {
     this.strips = new Map();
     if (this.world?.kind === 'alpine') {
-      preloadTetonRange();
+      // Build only the profiles the recording uses. Future profiles are
+      // generated on demand by stripsFor (including conductor overrides).
+      const names = this.customBiome ? [this.customBiome.name]
+        : new Set(this.sections.map((section) => section.profile));
+      for (const name of names) this.stripsFor(name);
       return;
     }
     // One portrait per song: spectral mass + phrase-scale energy landmarks.
@@ -1376,7 +1356,8 @@ export class BiomeManager {
     const worldKind = this.world?.kind || 'alpine';
     const noAerial = this.world?.aerial === false;
     {
-      const seed = hashSeed(b.name);
+      const geometryOnly = worldKind === 'alpine';
+      const seed = geometryOnly ? hashSeed(`${songSeed}:${this.songTerrain?.seed}:${b.name}`) : hashSeed(b.name);
       const el = b.edgeLight || null;
       let strips;
       if (worldKind === 'city') {
@@ -1425,28 +1406,29 @@ export class BiomeManager {
         strips = {
           L2: generateSilhouette({
             seed: seed + 1, height: 400, octaves: 4, amplitude: 0.52, baseline: 0.42,
-            color: b.silhouette, shadeMode, profile: prof, character: scheme[0],
+            color: b.silhouette, shadeMode, geometryOnly, profile: prof, character: scheme[0],
             softenScale: soften.L2, portrait, layerKey: 'L2', terrainMods,
             edgeLight: el,
           }),
           L3: generateSilhouette({
             seed: seed + 2, height: 360, octaves: 3, amplitude: 0.44, baseline: 0.50,
-            color: b.silhouette, shadeMode, profile: prof, character: scheme[1],
+            color: b.silhouette, shadeMode, geometryOnly, profile: prof, character: scheme[1],
             softenScale: soften.L3, portrait, layerKey: 'L3', terrainMods,
             edgeLight: el,
           }),
           L4: generateSilhouette({
             seed: seed + 3, height: 330, octaves: 3, amplitude: 0.34, baseline: 0.64,
-            color: b.silhouette, shadeMode, profile: prof, character: scheme[2],
+            color: b.silhouette, shadeMode, geometryOnly, profile: prof, character: scheme[2],
             softenScale: soften.L4, portrait, layerKey: 'L4', terrainMods,
             edgeLight: el,
           }),
           L5: generateSilhouette({
             seed: seed + 4, octaves: 2, amplitude: 0.46, baseline: 0.82,
-            color: b.silhouette, shadeMode, profile: 'rolling',
+            color: b.silhouette, shadeMode, geometryOnly, profile: 'rolling',
             softenScale: soften.L5, portrait, layerKey: 'L5', terrainMods,
           }),
         };
+        if (geometryOnly) return strips;
         // b.landmarkKey (PaletteSynth.js) is the archetype LANDMARKS is
         // actually keyed by; a synthesized palette's own display `name`
         // (e.g. "NAVE_A_0") never matches, and falls back to b.name for the
@@ -1487,7 +1469,7 @@ export class BiomeManager {
   loadCustom(custom) {
     if (!custom || !custom.name) return;
     if (!this.profiles.some((b) => b.name === custom.name)) {
-      this.profiles.push(alpineLight(custom));
+      this.profiles.push(custom);
     }
     this.customBiome = custom;
     if (this.sections && this.sections.length) {
@@ -1626,9 +1608,9 @@ export class BiomeManager {
   update(nowMs, dtSec, energyCurves, calmLevel = 0, worldX = 0) {
     this.tSec = nowMs / 1000;
     this.calmLevel = calmLevel;
-    // The distant plates sweep by at timelapse speed. Apply the rate to
+    // Apply the parallax rate to
     // travel as it accrues so the terrain stays put when motion is reduced.
-    this._landscapeX += (worldX - this._danceWorldX) * (this.reducedFlash ? 0.25 : TETON_TRAVEL_MULTIPLIER);
+    this._landscapeX += (worldX - this._danceWorldX) * (this.reducedFlash ? 0.25 : 1);
     this._danceWorldX = worldX; // kept for farRidgeSwell01(), read by the sim
     const {
       from, to, t, fromHeightMul, toHeightMul, fromSnowLine01, toSnowLine01,
@@ -1918,8 +1900,8 @@ export class BiomeManager {
     // the rest of the frame, so it's stashed on `this` rather than threaded
     // through every helper's signature.
     this._perf = perf;
-    // _crestPoints is re-derived by _drawRidgeVolume, _drawCrest, and
-    // _drawConnectorHills for the same layer -- up to ~14x/frame across
+    // Shadows, waves and connector hills need the same points as the
+    // geometric fill and outline -- up to ~14x/frame across
     // L2-L5 with a crossfade active. Everything within one frame that would
     // make it recompute (strip identity, scrollX, layerKey, terrainEnergy)
     // is captured in the cache key, so this is safe to clear once here and
@@ -1927,25 +1909,19 @@ export class BiomeManager {
     this._crestCache = new Map();
     const phenomenaFull = perf ? perf.phenomenaFull : true;
     const {
-      from, to, t, fromHeightMul = 1, toHeightMul = 1, fromSnowLine01 = 1, toSnowLine01 = 1,
+      from, to, t, fromHeightMul = 1, toHeightMul = 1,
     } = this.currentBlend
       || { from: this.sections[0].profile, to: this.sections[0].profile, t: 1 };
     const A = this._profile(from), B = this._profile(to);
     this._drawHeightMul = { from: fromHeightMul, to: toHeightMul };
-    this._drawSnowLine = { from: fromSnowLine01, to: toSnowLine01 };
+    this.celestialAnchor = null;
 
     // Sunrise/moonrise cycle: which body is up, how high, and how dark the
     // sky should read. Computed once per frame -- feeds the sky gradient,
     // the celestial itself, the mandala/light-rig anchor, and the ocean's
     // reflection glint, so everything tracks the same body.
-    const teton = (this.world?.kind ?? 'alpine') === 'alpine';
     const dn = dayNight(this.tSec * 1000, this._dayNightCycleMs);
-    if (teton) {
-      // Leave the stars readable through the bright part of the cycle.
-      dn.night = lerp(TETON_TWILIGHT_FLOOR, 1, dn.night);
-      dn.dawnAlpha *= TETON_SUN_ALPHA;
-      dn.duskAlpha *= TETON_SUN_ALPHA;
-    }
+    if (this.world.kind === 'alpine') dn.night = lerp(0.28, 1, dn.night);
 
     // Resolve the air color before any of the world-specific render paths.
     const horizonPull = (0.62 * (dn.night || 0) + (styleDials(this.visualStyle).spaceWash ? 0.14 : 0)) * 0.45;
@@ -1958,7 +1934,6 @@ export class BiomeManager {
     const _kind = this.world?.kind;
     const lightStage = _kind === 'abyssal' || _kind === 'nave' ? canvas : skyView?.stage ?? canvas;
     const celestial = this._placeCelestial(lightStage, dn, _kind);
-    if (teton && !celestial.isMoon) celestial.alpha *= TETON_SUN_ALPHA;
     this._celestialFrame = celestial;
     // Cast shadow (Stage 5 of the mountain overhaul): a near range can only
     // physically shadow a farther one when light comes from roughly behind
@@ -2020,21 +1995,26 @@ export class BiomeManager {
       return;
     }
 
+    const section = this.sections[this._lastSectionIdx];
+    this._ridgeMusic = ridgeEnvelope(this.tSec * 1000, this.energyCurves, this._ridgeRhythm,
+      section, this.sections[this._lastSectionIdx - 1], this.structureSource, this.reducedFlash);
     const skyCanvas = skyView?.stage ?? canvas;
     const mandalaColor = this._rotated(this.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
     const weather = this._songprintActive() ? this.weatherState : null;
-    const phase = this.tetonTerrain?.phase ?? ((this.tetonTerrain?.seed >>> 0) % 997) / 997;
+    const phase = this.songTerrain?.phase ?? ((this.songTerrain?.seed >>> 0) % 997) / 997;
     const opening = this.openingGain * (1 - clamp01(this.unravel));
     if (skyView) {
       ctx.save();
       skyView.apply();
     }
+    const skyTransform = ctx.getTransform?.();
     this._drawSky(ctx, skyCanvas, A, B, t, dn.night, {
       celestial, color: mandalaColor, night: dn.night, opening,
       groove: this._danceSustain,
       upperEnergy: (this._massifEqSmoothed[3] + this._massifEqSmoothed[4] + this._massifEqSmoothed[5]) / 3,
       cloud: weather?.cloud01, storm: weather?.storm01,
-      auroraBias: (A.fx === 'aurora' ? 1 - t : 0) + (B.fx === 'aurora' ? t : 0),
+      auroraBias: 0.15 * (section?.reprise ?? 0)
+        + (A.fx === 'aurora' ? 1 - t : 0) + (B.fx === 'aurora' ? t : 0),
       phase, time: this.tSec, reducedFlash: this.reducedFlash, detail: phenomenaFull,
     });
 
@@ -2047,7 +2027,7 @@ export class BiomeManager {
         silhouette: this._rotated(this.lerpCache.get(A.silhouette, B.silhouette, t)),
         halo: this._rotated(this.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t)),
       },
-      tSec: this.tSec, groove: this._danceGroove,
+      tSec: this.tSec, groove: this._ridgeMusic.groove,
       reducedFlash: this.reducedFlash,
     });
 
@@ -2064,7 +2044,7 @@ export class BiomeManager {
 
     // Hybrid sky wire: mandala / ribbon / weaver scale with skyWireAlpha
     // (Soft ~0.38, Neon ~0.72) so geometry feels musical without striping.
-    const skyA = styleDials(this.visualStyle).skyWireAlpha ?? 1;
+    const skyA = Math.max(0.72, styleDials(this.visualStyle).skyWireAlpha ?? 1);
     // Spirograph resonance mandala, centered on the celestial body so it
     // reads as the sun/moon itself resonating with the track.
     // Midasus's sky voyage and the ambient connect-the-dots constellations,
@@ -2080,7 +2060,7 @@ export class BiomeManager {
     // here, before the celestial bodies, so the moon's opaque disc properly
     // occludes it (see the moon backing disc below).
     {
-      const spaceCol = this._rotated(rotateHueHex(mandalaColor, 45));
+      const spaceCol = rotateHueHex(mandalaColor, 45);
       const ridgeA = styleDials(this.visualStyle).spaceRidgeAlpha ?? 1;
       if (ridgeA > 0.02) {
         ctx.save();
@@ -2095,7 +2075,7 @@ export class BiomeManager {
     const nightAlphaMul = (1 + 1.2 * dn.night) * Math.max(0.25, skyA);
     if (skyA > 0.02) this.weaver.draw(ctx, skyCanvas, this.reducedFlash, nightAlphaMul);
     if (phenomenaFull) this.meteors.draw(ctx, skyCanvas, this.reducedFlash); // reward volleys, same deep-sky depth, occluded by the ranges drawn below
-    this._drawRingSystem(ctx, skyCanvas);
+
 
     this._drawFrameCelestial(ctx, skyCanvas, A, B, t);
     // Both are pure background phenomena (a ~700-point spirograph path and a
@@ -2123,9 +2103,17 @@ export class BiomeManager {
     this._drawSkyWeather(ctx, skyCanvas, dn.night, particleMul, mandalaColor);
     if (skyView) ctx.restore();
 
-    const motion = this.reducedFlash ? 0.25 : 1;
-    const landscapeX = this._landscapeX;
-    const layout = tetonLayout(canvas, this._zoomedGroundY(canvas), landscapeX, this._danceSustain * motion, this.tetonTerrain);
+    const travel = this._landscapeX;
+    this._drawFarShore(ctx, canvas, travel, A, B, t);
+    drawFataMorgana(ctx, canvas, travel, this._mirageRecipe, this.tSec, skyHorizonNight, this.reducedFlash, phenomenaFull);
+    this._drawOcean(ctx, canvas, travel, A, B, t, phenomenaFull, dn.night);
+    const phrase = this._lastSectionIdx + (section ? clamp01((1000 * this.tSec - section.startMs)
+      / Math.max(1, section.endMs - section.startMs)) : 0);
+    drawHorizonEQ(ctx, canvas, travel, this.tSec, this._eqSmoothed, mandalaColor,
+      (0.76 + 0.24 * clamp01(this.budget)) * styleDials(this.visualStyle).horizonEqAlpha,
+      this.reducedFlash, phenomenaFull, phrase);
+    if (phenomenaFull) this._drawSpectrumMassif(ctx, canvas, travel, A, B, t);
+
     const { r, g, b } = hexToRgb(mandalaColor);
     const stageAir = perf?.retro ? null : {
       timeMs: this.tSec * 1000,
@@ -2136,48 +2124,29 @@ export class BiomeManager {
       cloud: weather?.cloud01,
       storm: weather?.storm01,
     };
-    if (stageAir) this.stageAtmosphere.drawBeams(ctx, canvas, layout.lakeY, stageAir);
-    const tint = ensureContrast(this._rotated(this.lerpCache.get(A.silhouette, B.silhouette, t)), skyHorizonNight, 0.14);
-    const farKick = ridgeKickEnv(this.tSec * 1000 - this._danceKickMs - DANCE_LAYERS.L2.delaySec * 1000) * this._danceKickAmp;
-    if (phenomenaFull) this.farVignettes.draw(ctx, canvas, worldX, {
-      tSec: this.tSec, kick: farKick,
-      silhouette: this.lerpCache.get(tint, skyHorizonNight, AERIAL_PULL.L2),
-      sky: this._rotated(this.lerpCache.get(A.sky[1], B.sky[1], t)), halo: mandalaColor,
-    });
-    // Fog banks belong in the basin behind the exposed granite faces.
-    this._drawFogBanks(ctx, canvas, layout.lakeY);
-    drawTetonRefraction(ctx, layout, this._eqSmoothed,
-      mandalaColor, this.tSec, this._mirageRecipe, this.budget, this.reducedFlash, perf?.rimLightEnabled ?? true);
-    drawTetonMassif(ctx, layout, dn.night);
-    drawTetonMidrange(ctx, layout, dn.night);
+    if (stageAir) this.stageAtmosphere.drawBeams(ctx, canvas, canvas.height * 0.64, stageAir);
 
-    // Keep the water and its wildlife in the valley at the mountain foot.
-    // Compressing only this pass keeps its own horizon and row perspective
-    // intact without projecting a glowing waterline on the rock or sky.
-    const waterScale = 0.30;
-    ctx.save();
-    clipAlpineLake(ctx, canvas, layout);
-    ctx.save();
-    ctx.translate(0, layout.lakeY - canvas.height * OCEAN_HORIZON_FRAC * waterScale);
-    ctx.scale(1, waterScale);
-    this._drawOcean(ctx, canvas, worldX, A, B, t, phenomenaFull, dn.night);
-    ctx.restore();
-    drawLakeReflection(ctx, layout, dn.night, {
-      xFrac: celestialXFrac,
-      color: celestial.isMoon ? MOON_HALO_COLOR : mandalaColor,
-      visibility: opening * horizonFade(celestial.alt)
-        * (1 - 0.55 * clamp01(weather?.cloud01)) * (1 - 0.70 * clamp01(weather?.storm01))
-        * styleDials(this.visualStyle).oceanReflect,
-      energy: this._danceSustain,
-      time: this.tSec,
-      reducedFlash: this.reducedFlash,
-      ripples: phenomenaFull,
-    });
-    ctx.translate(0, layout.lakeY - canvas.height * OCEAN_HORIZON_FRAC * waterScale);
-    ctx.scale(1, waterScale);
-    this._drawOceanLife(ctx, canvas, worldX, A, B, t, phenomenaFull);
-    ctx.restore();
-    if (stageAir) this.stageAtmosphere.drawBasinMist(ctx, canvas, layout.lakeY, stageAir);
+    // Four depths share one harmonic palette but have independent shapes,
+    // parallax, delayed transients and rim colors. Return to the original
+    // section height on a seek, including mid-crossfade.
+    const arc = dayArc(this._progress);
+    const tint = ensureContrast(this._rotated(this.lerpCache.get(A.silhouette, B.silhouette, t)), skyHorizonNight, 0.14);
+    const distance = (key) => travel * CodaDirector.delaminateRatio(LAYER_RATIOS[key], this.unravel);
+    const scrollX0 = distance('L2'), scrollX1 = distance('L3');
+    const scrollX2 = distance('L4'), scrollX3 = distance('L5');
+    const offsets = { scrollX0, scrollX1, scrollX2 };
+    const hazeLayers = perf?.hazeLayers ?? 3;
+    if (A === B) this._drawDistantWave(ctx, canvas, offsets, A, B, t);
+    else {
+      this._drawDistantWave(ctx, canvas, offsets, A, A, t, 1 - t);
+      this._drawDistantWave(ctx, canvas, offsets, B, B, t, t);
+    }
+    this._drawLayer(ctx, canvas, 'L2', scrollX0, tint, t, A, B);
+    if (hazeLayers >= 3) this._drawHaze(ctx, canvas, 'L2', A, B, t, arc);
+    this._drawLayer(ctx, canvas, 'L3', scrollX1, tint, t, A, B);
+    this._drawHaze(ctx, canvas, 'L3', A, B, t, arc);
+    this._drawCastShadow(ctx, canvas, 'L2', 'L3', scrollX0, scrollX1, A, B, t);
+    if (stageAir) this.stageAtmosphere.drawBasinMist(ctx, canvas, canvas.height * 0.63, stageAir);
 
     // Ambient particle field lives roughly at mid-depth. The Unraveling:
     // particle hues converge toward the biome's own halo color as the
@@ -2220,12 +2189,21 @@ export class BiomeManager {
     // frame, atmosphere rather than gameplay.
     if (phenomenaFull) this.swarm.draw(ctx, canvas, mandalaColor);
     if (phenomenaFull) this.murmuration.draw(ctx, this.tSec * 1000, mandalaColor, particleMul);
-    drawLodgepoleSpur(ctx, layout, dn.night);
+    if (phenomenaFull) this._drawFogBanks(ctx, canvas);
+    this._drawLayer(ctx, canvas, 'L4', scrollX2, tint, t, A, B);
+    if (hazeLayers >= 3) this._drawHaze(ctx, canvas, 'L4', A, B, t, arc);
+    this._drawCastShadow(ctx, canvas, 'L3', 'L4', scrollX1, scrollX2, A, B, t);
+    if (phenomenaFull) this._drawConnectorHills(ctx, canvas, offsets, A, B, t);
+    this._drawLayer(ctx, canvas, 'L5', scrollX3, tint, t, A, B);
+    this._drawCastShadow(ctx, canvas, 'L4', 'L5', scrollX2, scrollX3, A, B, t);
 
     // Keep the ground and cast at their normal scale as the mountains pull back.
     const groundCanvas = groundView ? groundView.stage : canvas;
     if (groundView) groundView.apply();
-    this._drawGround(ctx, groundCanvas, worldX, originX, A, B, t, tint, dn.night);
+    const radius = celestial.isMoon ? moonRadius(skyCanvas, celestial.anchor)
+      : Math.max(A.celestial.radius || 0, B.celestial.radius || 0) * celestial.anchor.scale;
+    this.celestialAnchor = projectCelestial(celestial, radius, skyTransform, ctx.getTransform?.());
+    this._drawGround(ctx, groundCanvas, worldX, originX, A, B, t, tint);
     // Light contact seam only — keep ranges readable (heavy mist/AO massacred them).
     this._drawTerrainFooting(ctx, groundCanvas, worldX, originX, A, B, t);
     this._drawFlood(ctx, groundCanvas);
@@ -2425,7 +2403,8 @@ export class BiomeManager {
    *  the per-biome PERSONALITY.haze dial and calmLevel both scale it. */
   _drawHaze(ctx, canvas, layerKey, A, B, t, arc) {
     const styleHaze = styleDials(this.visualStyle).hazeMul || 1;
-    const hazeMul = (Number.isFinite(this._hazeMul) ? this._hazeMul : 1) * styleHaze;
+    const hazeMul = (Number.isFinite(this._hazeMul) ? this._hazeMul : 1) * styleHaze
+      * (this.world?.kind === 'alpine' ? 0.38 : 1);
     const alpha = hazeAlpha(layerKey, hazeMul, this.calmLevel || 0);
     if (!(alpha > HAZE_EPS) || !Number.isFinite(alpha)) return;
     const skyTint = this.lerpCache.get(A.sky[2], B.sky[2], t);
@@ -2675,7 +2654,8 @@ export class BiomeManager {
     // L7: oversized, blurred, low-alpha foreground veil (spec §4.1.1).
     // Calm sections lift the veil alpha a little -- a small, cheap way to
     // keep this backmost layer visibly breathing when nothing else is loud.
-    if (!veilEnabled) return;
+    // Leave the cast unobstructed. All weather is behind the performers.
+    if (!veilEnabled || this.world?.kind === 'alpine') return;
     ctx.save();
     ctx.globalAlpha = 0.10 * (1 + 0.6 * (this.calmLevel || 0));
     const scrollX = worldX * CodaDirector.delaminateRatio(LAYER_RATIOS.L7, this.unravel);
@@ -2696,28 +2676,8 @@ export class BiomeManager {
     }
     ctx.restore();
 
-    // Near-field occluders: huge biome-landmark silhouettes sweeping past
-    // faster than the characters, close enough to occlude them. Gated on
-    // the same perf signal as the veil above -- costs a handful of vector
-    // shape draws per visible sector, cheaper than the veil's 3 gradients.
     if (this.currentBlend) {
-      const dominant = this.currentBlend.t > 0.5 ? this.currentBlend.to : this.currentBlend.from;
-      // Same name/archetype mismatch as decorateStrip above: NearField keys
-      // LANDMARKS and (via biomeByName) its silhouette-darkening color off
-      // an archetype name, not a synthesized palette's own display name.
-      const dominantLandmarkKey = this._profile(dominant)?.landmarkKey || dominant;
-      const ratio = CodaDirector.delaminateRatio(NEARFIELD_RATIO, this.unravel);
       const kick = kickEnv(this.tSec * 1000 - this._danceKickMs - 60) * this._danceKickAmp;
-      this.nearField.draw(ctx, canvas, worldX, {
-        tSec: this.tSec, kick, biomeName: dominantLandmarkKey, reducedMotion: !!this.reducedFlash, ratio,
-      });
-
-      // Ground scatter: the frontmost plane's small detail, drawn after
-      // NearField so the two near-field layers stack near-to-camera last.
-      // This is the only layer in the scene that outruns the characters by
-      // this much, and that is what finally gives the ground a read on how
-      // fast the world is going past. Sheds on the same perf rung as the
-      // rest of the foreground (this whole method is already gated on it).
       this.groundScatter.draw(ctx, canvas, worldX, {
         groundY: this.groundY,
         kick,
@@ -2850,7 +2810,8 @@ export class BiomeManager {
       const pull = n === 3
         ? nightPull * (i === 0 ? 1 : i === 1 ? 0.75 : 0.45)
         : nightPull * lerp(1, 0.45, posFrac);
-      g.addColorStop(posFrac, pull > 0.02
+      g.addColorStop(posFrac, alpineSky ? skyInk(stop, posFrac, alpineSky.color, night)
+        : pull > 0.02
         ? this.lerpCache.get(stop, NIGHT_SKY_COLOR, pull)
         : stop);
     }
@@ -2968,19 +2929,25 @@ export class BiomeManager {
     const spaceFloor = dials.spaceWash ? 0.22 : 0;
     const alpha = clamp01(ambient * nightBoost + biomeBoost + spaceFloor) * this.openingGain;
     if (alpha < 0.04) return;
+    const range = this.world?.kind === 'alpine';
+    // Keep the full moving catalogue. On a busy GPU, omit the many
+    // gradient and multiply passes behind each sub-pixel point first.
+    const simpleStars = (this._perf?.level ?? 0) >= 2;
 
     const twinkleRate = 1.15 + 0.7 * (this.calmLevel || 0) + 0.35 * night;
     // The sky field's height on the ACTUAL canvas being drawn to -- shared
     // by every rescale below (stars, dust lanes, deep sky) so they all
     // agree on where the field ends, no matter how wide the stage is.
-    const skyH = canvas.height * STAR_SKY_FRAC;
+    // The ocean covers the lower sky of the range, even in a pullback.
+    // Keep the tilted star belt visible above the highest mirages.
+    const skyH = canvas.height * (range ? 0.56 : STAR_SKY_FRAC);
 
     // Soft milky / galactic wash. Sits on the SAME tilted axis the star
     // density does (GALACTIC_BAND, shared with StarCatalogue) -- it used to
     // be a horizontal bar pinned at 0.14 of the canvas while the density
     // ridge sat at 0.32, so the painted galaxy and the actual stars
     // disagreed about where the plane was.
-    if (!drawGalacticPlane(ctx, canvas.width, skyH, Math.sqrt(alpha) * (0.82 + 0.11 * night))) {
+    if (this.world?.kind === 'alpine' || !drawGalacticPlane(ctx, canvas.width, skyH, Math.sqrt(alpha) * (0.82 + 0.11 * night))) {
       const yL = galacticBandCenterY(0, skyH);
       const yR = galacticBandCenterY(1, skyH);
       const half = skyH * GALACTIC_BAND.halfFrac;
@@ -3008,7 +2975,7 @@ export class BiomeManager {
       // the sky they sit in front of, and destination-out would punch a hole
       // clean through the backdrop to transparent instead.
       ctx.globalCompositeOperation = 'multiply';
-      for (const d of this.dustLanes) {
+      if (!simpleStars) for (const d of this.dustLanes) {
         // Rescaled from the cached fraction against the ACTUAL canvas, not
         // the field the catalogue was generated over -- see the comment at
         // the star cache above for why that distinction matters.
@@ -3042,7 +3009,7 @@ export class BiomeManager {
     {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      for (const o of this.deepSky) {
+      if (!simpleStars) for (const o of this.deepSky) {
         const a = alpha * o.alpha * (0.85 + 0.15 * Math.sin(this.tSec * 0.09 + o.phase));
         if (a < 0.004) continue;
         const ox = o.xFrac * canvas.width, oy = o.yFrac * skyH, or_ = o.rFrac * skyH;
@@ -3099,7 +3066,8 @@ export class BiomeManager {
       // Air path: low stars lose real light before they ever reach the eye,
       // so the field thins and warms toward the ridgeline instead of walling
       // off at full brightness the way a flat scatter does.
-      const a = alpha * s.bright * tw * (s.ext ?? 1);
+      const signal = s.bright * tw * (s.ext ?? 1);
+      const a = range ? Math.sqrt(signal) * (0.76 + 0.24 * alpha) * this.openingGain : alpha * signal;
       // Faint floor: a 0.03 cut used to wipe the dimmer half of the field
       // (especially near the horizon, after extinction), leaving only the
       // brighter mid-sky survivors — another way the stars read as a chunk.
@@ -3107,11 +3075,22 @@ export class BiomeManager {
       // The stars twinkle in place on the renderer's fixed sky viewport.
       const x = s.xFrac * canvas.width;
       const y = s.yFrac * skyH;
-      const sz = s.size;
+      const sz = range ? Math.max(1.24, s.size * 1.48) : s.size;
 
       // The same air path that dimmed it also scatters its blue out first,
       // so what survives is warmer. Pull the star's own spectral hue toward
       // horizon-orange in proportion to how much light it lost.
+      if (simpleStars) {
+        ctx.globalAlpha = a;
+        ctx.fillStyle = s.layer === 2 ? '#ffffff' : s.hue > 0 && s.hue < 80 ? '#ffdebe' : '#dae4ff';
+        ctx.fillRect(x, y, sz, sz);
+        if (s.layer === 2 && a > 0.34) {
+          ctx.globalAlpha *= 0.32;
+          ctx.fillRect(x - sz, y + sz * 0.4, 3 * sz, 0.8);
+          ctx.fillRect(x + sz * 0.4, y - sz, 0.8, 3 * sz);
+        }
+        continue;
+      }
       const red = s.redden ?? 0;
       const hue = s.hue > 0 ? lerpHue(s.hue, 24, red * 0.6) : 24;
       const useHue = s.hue > 0 || red > 0.35;
@@ -3161,7 +3140,8 @@ export class BiomeManager {
 
         ctx.globalAlpha = a;
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(x - 0.6, y - 0.6, 1.2, 1.2);
+        const core = range ? 1.9 : 1.2;
+        ctx.fillRect(x - core / 2, y - core / 2, core, core);
       } else {
         ctx.globalAlpha = a;
         if (useHue) ctx.fillStyle = `hsl(${hue},55%,88%)`;
@@ -3650,7 +3630,7 @@ export class BiomeManager {
     // Scales with the frame like every other sky element, instead of staying
     // a fixed 26px while a camera pull-back widens the stage around it.
     // Matches the old constant exactly at the nominal 720-tall stage.
-    const R = Math.max(14, canvas.height * 0.0361) * app.scale;
+    const R = moonRadius(canvas, app);
     ctx.save();
     ctx.globalAlpha = alpha * 0.62;
     const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 2.2);
@@ -3668,12 +3648,20 @@ export class BiomeManager {
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.fill();
 
+    ctx.globalAlpha = alpha * 0.74;
+    ctx.strokeStyle = '#ddbfff';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
     // Earthshine: the unlit part of a real moon is not empty sky -- it's
     // dimly lit by light bouncing off the planet, which is why you can make
     // out the whole disc behind a thin crescent. Also keeps the moon reading
     // as a sphere at slim phases instead of a detached sliver.
-    ctx.globalAlpha = alpha * 0.13;
-    ctx.fillStyle = MOON_COLOR;
+    ctx.globalAlpha = alpha * 0.35;
+    const earthshine = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+    earthshine.addColorStop(0, '#507fe2');
+    earthshine.addColorStop(1, '#ff76d0');
+    ctx.fillStyle = earthshine;
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.fill();
@@ -3742,7 +3730,7 @@ export class BiomeManager {
     ctx.beginPath();
     ctx.arc(0, 0, R, 0, Math.PI * 2);
     ctx.clip();
-    drawSurfaceTexture(ctx, 'moon', 0, 0, R, 0.86);
+    if (this.world?.kind !== 'alpine') drawSurfaceTexture(ctx, 'moon', 0, 0, R, 0.86);
     ctx.restore();
   }
 
@@ -3870,14 +3858,11 @@ export class BiomeManager {
     const lineMul = dials.oceanLineAlpha ?? 1;
     const bodyMul = dials.oceanBodyAlpha ?? 1;
 
-    const skyMid = this.lerpCache.get(A.sky[1], B.sky[1], t);
-    const sil = this.lerpCache.get(A.silhouette, B.silhouette, t);
-    const base = this.lerpCache.get(sil, skyMid, 0.28);
     // Light from the sky reaches the far bank. The nearer coves stay
     // cool in the mountain shadow throughout the daylight cycle.
-    const skyReflection = this.lerpCache.get('#607a83', '#34495b', night);
-    const water = this.lerpCache.get(base, skyReflection, 0.78);
-    const deepWater = this.lerpCache.get(base, '#243947', 0.84);
+    const skyReflection = this._rotated(this.lerpCache.get(A.sky[2], B.sky[2], t));
+    const water = this.lerpCache.get(skyReflection, '#4a237c', 0.80);
+    const deepWater = '#181244';
     const cap = this._rotated(this.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
 
     // Rendered: fewer contour rows so the plane reads as water mass, not a
@@ -3942,7 +3927,10 @@ export class BiomeManager {
     }
 
     // Wave contour polylines — soft perspective lines on the water plate.
-    const drawContours = dials.oceanDrawContours !== false && lineMul > 0.02;
+    // Most of the water is behind four opaque ranges. Keep its gradient
+    // and authored swells, shedding the regular underwater contours first.
+    const drawContours = dials.oceanDrawContours !== false && lineMul > 0.02
+      && (tsunami || (this._perf?.level ?? 0) < 2);
     const N = 48;
     const nRows = rows.length;
     if (drawContours) {
@@ -4016,7 +4004,7 @@ export class BiomeManager {
       // translucent watery veil + foam crest -- never a solid mountain
       // silhouette sliding sideways.
       const { centerX, scale: persp, heightScale, rowFrac: tRf } = tsunami;
-      const baseY = this._oceanLifeRowY(canvas, tRf);
+      const baseY = horizonY + (nearY - horizonY) * Math.pow(1 - tRf, 1.6);
       const wallH = (nearY - horizonY) * 0.62 * heightScale * (0.12 + 0.88 * persp);
       const WS = TSUNAMI_WIDTH_PX * (0.28 + 0.72 * persp);
       const crestY = (s) => baseY - tsunamiProfile(s) * wallH;
@@ -4076,7 +4064,17 @@ export class BiomeManager {
     ctx.fillRect(0, horizonY, canvas.width, sheenH);
 
     if (phenomenaFull) {
-      // The water's celestial glints draw separately in uncompressed lake coordinates.
+      // The glint follows the same body as the sky and the light rig.
+      const light = this._celestialFrame;
+      if (light && light.alpha > 0.02) {
+        const x = canvas.width * light.anchor.x / light.stageWidth;
+        const streak = ctx.createRadialGradient(x, horizonY, 0, x, horizonY, sheenH * 1.35);
+        streak.addColorStop(0, light.isMoon ? MOON_HALO_COLOR : cap);
+        streak.addColorStop(1, cap + '00');
+        ctx.fillStyle = streak;
+        ctx.globalAlpha = 0.22 * light.alpha * dials.oceanReflect;
+        ctx.fillRect(x - sheenH * 1.35, horizonY, sheenH * 2.7, sheenH * 1.35);
+      }
       ctx.fillStyle = cap;
       for (let i = 0; i < 9; i++) {
         const fx = ((i * 0.12 + worldX * 0.00008) % 1) * canvas.width;
@@ -4085,257 +4083,6 @@ export class BiomeManager {
         ctx.beginPath();
         ctx.arc(fx, fy, 1.4, 0, Math.PI * 2);
         ctx.fill();
-      }
-    }
-    ctx.restore();
-  }
-
-  /** Maps an OceanLife rowFrac (0=nearest .. 1=at the horizon) to a screen
-   *  y and a size scale, biased the same perspective direction as the wave
-   *  rows themselves. */
-  _oceanLifeRowY(canvas, rowFrac) {
-    const horizonY = canvas.height * OCEAN_HORIZON_FRAC;
-    const nearY = canvas.height * OCEAN_NEAR_FRAC;
-    return horizonY + (nearY - horizonY) * Math.pow(1 - rowFrac, 1.6);
-  }
-
-  /** Everything living on/over the ocean: islands and ships always (a
-   *  handful of strokes each), sea life and the rare monster gated on
-   *  phenomenaFull -- witnessed set pieces, not core scenery. */
-  _drawOceanLife(ctx, canvas, worldX, A, B, t, phenomenaFull) {
-    const skyMid = this.lerpCache.get(A.sky[1], B.sky[1], t);
-    const sil = this.lerpCache.get(A.silhouette, B.silhouette, t);
-    const water = this._rotated(this.lerpCache.get(sil, skyMid, 0.45));
-    const cap = this._rotated(this.lerpCache.get(A.celestial.haloColor, B.celestial.haloColor, t));
-    const bass = 0.5 * ((this._eqSmoothed[0] || 0) + (this._eqSmoothed[1] || 0));
-    const kick = kickEnv(this.tSec * 1000 - this._danceKickMs - 250) * this._danceKickAmp;
-    const nowMs = this.tSec * 1000;
-    const scroll = worldX * OCEAN_LIFE_RATIO;
-    const pad = 200;
-
-    ctx.save();
-    // Islands/ships sit on the water plate — normal composite, not additive
-    // "lighter" (that made mesa silhouettes float as purple diamonds in the sky).
-    ctx.globalCompositeOperation = 'source-over';
-
-    // Islands -- dark land masses grounded on the ocean rows.
-    const horizonY = canvas.height * OCEAN_HORIZON_FRAC;
-    const nearY = canvas.height * OCEAN_NEAR_FRAC;
-    for (const isl of this._islands) {
-      const x = wrappedOffset(isl.x0, scroll);
-      if (x < -pad || x > canvas.width + pad) continue;
-      const y = this._oceanLifeRowY(canvas, isl.rowFrac);
-      // Only draw while the foot is on the ocean band (never free-float in sky).
-      if (y < horizonY - 4 || y > nearY + 20) continue;
-      const scale = 1 - 0.65 * isl.rowFrac;
-      const w = isl.w * scale, h = Math.max(8, isl.h * scale);
-      ctx.globalAlpha = capFlashAlpha(0.72 * this.budget, this.reducedFlash);
-      ctx.fillStyle = this._rotated(sil);
-      ctx.beginPath();
-      if (isl.kind === 'cone') {
-        ctx.moveTo(x - w / 2, y);
-        ctx.lineTo(x, y - h);
-        ctx.lineTo(x + w / 2, y);
-      } else if (isl.kind === 'mesa') {
-        // A steep table-mountain, not a gentle trapezoid: the plateau is
-        // much narrower than the base, the cliff faces are concave (near-
-        // vertical rock, not a sloped berm), and the crest is a ragged
-        // forested treeline rather than a flat table edge -- Forest Haven,
-        // not a sandbar.
-        const topHalf = w * 0.30;
-        const jag = isl.crownJag || [0.5, 0.5, 0.5, 0.5, 0.5, 0.5];
-        ctx.moveTo(x - w / 2, y);
-        ctx.quadraticCurveTo(x - w * 0.42, y - h * 0.55, x - topHalf, y - h);
-        const crownN = jag.length;
-        for (let k = 0; k <= crownN; k++) {
-          const cx = x - topHalf + (k / crownN) * (topHalf * 2);
-          const bump = k === 0 || k === crownN ? 0 : (jag[k - 1] - 0.5) * h * 0.26;
-          ctx.lineTo(cx, y - h - bump);
-        }
-        ctx.quadraticCurveTo(x + w * 0.42, y - h * 0.55, x + w / 2, y);
-      } else {
-        ctx.ellipse(x, y - h * 0.15, w / 2, h * 0.3, 0, 0, Math.PI * 2);
-      }
-      ctx.closePath();
-      ctx.fill();
-      if (isl.kind === 'mesa') {
-        // Faint cliff striations on the near cliff face -- just enough
-        // texture to read as rock, not a flat cutout.
-        ctx.globalAlpha = capFlashAlpha(0.16 * this.budget, this.reducedFlash);
-        ctx.strokeStyle = water;
-        ctx.lineWidth = Math.max(0.8, 1 * scale);
-        ctx.beginPath();
-        ctx.moveTo(x - w * 0.34, y - h * 0.12);
-        ctx.lineTo(x - w * 0.22, y - h * 0.72);
-        ctx.moveTo(x + w * 0.20, y - h * 0.08);
-        ctx.lineTo(x + w * 0.30, y - h * 0.6);
-        ctx.stroke();
-      }
-      if (isl.kind === 'palm') {
-        ctx.strokeStyle = this._rotated(sil);
-        ctx.lineWidth = Math.max(1, 1.5 * scale);
-        ctx.beginPath();
-        ctx.moveTo(x - w * 0.1, y - h * 0.2);
-        ctx.lineTo(x - w * 0.05, y - h * 0.9);
-        ctx.stroke();
-      }
-      // Thin wet foot into the water (flat, not a second “bun” dome).
-      ctx.globalAlpha = capFlashAlpha(0.22 * this.budget, this.reducedFlash);
-      ctx.fillStyle = water;
-      ctx.fillRect(x - w * 0.5, y - 1, w, Math.max(2, 2.5 * scale));
-      // Waterline cap — thin, not a neon laser.
-      ctx.strokeStyle = cap;
-      ctx.lineWidth = Math.max(0.8, 1 * scale);
-      ctx.globalAlpha = capFlashAlpha(0.22 * this.budget, this.reducedFlash);
-      ctx.beginPath();
-      ctx.moveTo(x - w * 0.55, y);
-      ctx.lineTo(x + w * 0.55, y);
-      ctx.stroke();
-      if (isl.beacon) {
-        // Small lamp on the crest only — no skyward beam.
-        const blink = 0.45 + 0.55 * Math.sin(this.tSec * 2.3 + isl.x0);
-        ctx.globalAlpha = capFlashAlpha(0.5 * blink * this.budget, this.reducedFlash);
-        ctx.fillStyle = cap;
-        ctx.beginPath();
-        ctx.arc(x, y - h - 1.5 * scale, 1.4 * scale, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    ctx.globalCompositeOperation = 'lighter';
-
-    // Run-up: a tsunami wall's swell lifts and rocks any ship sitting near
-    // its current depth row, same tsunamiDepthLift/scale/heightScale math
-    // _drawOcean already uses for the wave rows themselves -- ships
-    // visibly answer the wall passing beneath them instead of drifting on
-    // obliviously.
-    const tsunami = this._activeTsunami(canvas.width);
-
-    // Ships -- slow drifters, hull+mast, bobbing on the wave line at their u.
-    for (const ship of this._ships) {
-      const x = wrappedOffset(ship.x0 - ship.driftPxS * this.tSec, scroll);
-      if (x < -pad || x > canvas.width + pad) continue;
-      const y = this._oceanLifeRowY(canvas, ship.rowFrac);
-      const u = ((x / canvas.width) % 1 + 1) % 1;
-      let bob = seaLineY(u, this.tSec, bass, kick) * 0.3;
-      if (tsunami) {
-        const runUp = tsunamiDepthLift(ship.rowFrac, tsunami.rowFrac) * tsunami.scale * tsunami.heightScale;
-        bob -= runUp * 22; // lifts the hull as the swell passes beneath it
-      }
-      const s = ship.size * (1 - 0.5 * ship.rowFrac);
-      ctx.globalAlpha = capFlashAlpha(0.55 * this.budget, this.reducedFlash);
-      ctx.strokeStyle = water;
-      ctx.fillStyle = water;
-      ctx.lineWidth = Math.max(1, 1.2 * s);
-      if (ship.kind === 'wreck') {
-        // Half-sunken hull, broken mast -- still a few strokes, sits lower.
-        ctx.beginPath();
-        ctx.moveTo(x - 16 * s, y + bob + 2 * s);
-        ctx.lineTo(x + 10 * s, y + bob);
-        ctx.lineTo(x + 6 * s, y + bob + 5 * s);
-        ctx.lineTo(x - 12 * s, y + bob + 6 * s);
-        ctx.closePath();
-        ctx.fill();
-        ctx.beginPath();
-        ctx.moveTo(x - 2 * s, y + bob);
-        ctx.lineTo(x + 4 * s, y + bob - 10 * s);
-        ctx.stroke();
-      } else {
-        ctx.beginPath(); // hull
-        ctx.moveTo(x - 14 * s, y + bob);
-        ctx.lineTo(x + 14 * s, y + bob);
-        ctx.lineTo(x + 10 * s, y + bob + 4 * s);
-        ctx.lineTo(x - 10 * s, y + bob + 4 * s);
-        ctx.closePath();
-        ctx.fill();
-        ctx.beginPath(); // mast + sail
-        ctx.moveTo(x, y + bob);
-        ctx.lineTo(x, y + bob - 16 * s);
-        ctx.lineTo(x + 9 * s, y + bob - 4 * s);
-        ctx.closePath();
-        ctx.stroke();
-      }
-    }
-
-    if (phenomenaFull) {
-      // Sea life: brief witnessed events -- fish leaps, dolphin pods, a
-      // whale spout. Placed by a fixed screen fraction, not world scroll
-      // (they're transient, like a meteor, not scenery).
-      while (this._seaLifeIdx < this._seaLife.length && this._seaLife[this._seaLifeIdx].tMs + this._seaLife[this._seaLifeIdx].durMs < nowMs) this._seaLifeIdx++;
-      for (let k = this._seaLifeIdx; k < this._seaLife.length; k++) {
-        const ev = this._seaLife[k];
-        if (ev.tMs > nowMs) break;
-        const age = nowMs - ev.tMs;
-        const u = clamp01(age / ev.durMs);
-        const x = ev.u * canvas.width;
-        const y = this._oceanLifeRowY(canvas, ev.rowFrac);
-        ctx.strokeStyle = water; ctx.fillStyle = water;
-        if (ev.kind === 'fish') {
-          const arc = fishArcY(u);
-          ctx.globalAlpha = capFlashAlpha((1 - Math.abs(u - 0.5) * 1.6) * this.budget, this.reducedFlash);
-          ctx.beginPath();
-          ctx.ellipse(x, y - arc, 5, 2, -0.5, 0, Math.PI * 2);
-          ctx.fill();
-          if (arc < 3) {
-            ctx.globalAlpha = capFlashAlpha(0.4 * this.budget, this.reducedFlash);
-            ctx.beginPath(); ctx.arc(x, y, 6 * (1 - u), 0, Math.PI * 2); ctx.stroke();
-          }
-        } else if (ev.kind === 'pod') {
-          ctx.globalAlpha = capFlashAlpha(0.7 * this.budget, this.reducedFlash);
-          for (let i = 0; i < 3; i++) {
-            const pu = clamp01(u * 3 - i * 0.6) % 1;
-            if (pu <= 0 || pu >= 1) continue;
-              const arc = fishArcY(pu);
-            ctx.beginPath();
-            ctx.ellipse(x + i * 26 - 26, y - arc, 7, 3, -0.4, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        } else { // spout
-          const rise = clamp01(u * 3);
-          const h = 30 * (1 - Math.max(0, u - 0.35) / 0.65);
-          ctx.globalAlpha = capFlashAlpha(0.8 * this.budget * rise, this.reducedFlash);
-          ctx.beginPath();
-          ctx.ellipse(x, y, 20, 5, 0, 0, Math.PI * 2);
-          ctx.fill();
-          if (h > 0) {
-            ctx.strokeStyle = cap;
-            ctx.lineWidth = 1.4;
-            ctx.beginPath();
-            ctx.moveTo(x, y - 4);
-            ctx.lineTo(x, y - 4 - h);
-            ctx.stroke();
-          }
-        }
-      }
-
-      // The rare sea monster: a serpent that rises, undulates, and submerges.
-      while (this._monsterIdx < this._monsters.length && this._monsters[this._monsterIdx].tMs + this._monsters[this._monsterIdx].durMs < nowMs) this._monsterIdx++;
-      if (this._monsterIdx < this._monsters.length) {
-        const ev = this._monsters[this._monsterIdx];
-        const age = nowMs - ev.tMs;
-        if (age >= 0 && age <= ev.durMs) {
-          const u = age / ev.durMs;
-          const rise = Math.sin(clamp01(u * 3) * Math.PI * 0.5) * clamp01((1 - u) * 3 + 0.3);
-          const x = ev.u * canvas.width;
-          const y = this._oceanLifeRowY(canvas, 0.35);
-          ctx.globalAlpha = capFlashAlpha(0.75 * this.budget, this.reducedFlash);
-          ctx.strokeStyle = water;
-          ctx.lineWidth = 5;
-          ctx.lineCap = 'round';
-          for (let h = 0; h < 3; h++) {
-            const hx = x - 60 + h * 34;
-            const hy = y - rise * (26 - h * 5) + serpentHumpY(u, h * 2.1 + this.tSec * 2);
-            ctx.beginPath();
-            ctx.moveTo(hx - 12, y);
-            ctx.quadraticCurveTo(hx, hy, hx + 12, y);
-            ctx.stroke();
-          }
-          // Head.
-          ctx.fillStyle = water;
-          ctx.beginPath();
-          ctx.ellipse(x + 46, y - rise * 30, 9, 6, -0.3, 0, Math.PI * 2);
-          ctx.fill();
-        }
       }
     }
     ctx.restore();
@@ -4362,6 +4109,13 @@ export class BiomeManager {
     ctx.fillStyle = halo;
     ctx.beginPath();
     ctx.arc(cx, cy, c.radius * haloRadiusMul, 0, Math.PI * 2);
+    ctx.fill();
+
+    // As in the #84 sky, block deep stars even through a veiled sun.
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = MOON_SHADOW_COLOR;
+    ctx.beginPath();
+    ctx.arc(cx, cy, c.radius, 0, Math.PI * 2);
     ctx.fill();
 
     if (c.wireframe) {
@@ -4416,14 +4170,21 @@ export class BiomeManager {
       ctx.closePath();
       ctx.fill();
     } else {
-      ctx.fillStyle = c.color;
-      ctx.globalAlpha = alpha * (c.veiled ? 0.6 : 1);
+      const face = ctx.createLinearGradient(cx, cy - c.radius, cx, cy + c.radius);
+      face.addColorStop(0, hexLerp(c.color, '#fff2e0', 0.68));
+      face.addColorStop(0.58, c.color);
+      face.addColorStop(1, hexLerp(c.color, '#ec5295', 0.7));
+      ctx.fillStyle = face;
+      ctx.globalAlpha = alpha * (c.veiled ? 0.79 : 1);
       ctx.beginPath();
       ctx.arc(cx, cy, c.radius, 0, Math.PI * 2);
       ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = '#ffebee';
+      ctx.stroke();
     }
 
-    if (!c.wireframe && c.kind && c.radius >= 6) {
+    if (this.world?.kind !== 'alpine' && !c.wireframe && c.kind && c.radius >= 6) {
       ctx.save();
       ctx.clip();
       drawSurfaceTexture(ctx, c.kind, cx, cy, c.radius, c.kind === 'moon' ? 0.87 : 0.79);
@@ -4540,75 +4301,36 @@ export class BiomeManager {
   }
 
   _drawLayer(ctx, canvas, layerKey, scrollX, tint, t, A, B) {
-    const stripsA = this.stripsFor(A.name), stripsB = this.stripsFor(B.name);
-    // Per-section height (Stage 1): a draw-time multiplier, set once per
-    // frame in draw() from the active section(s) -- never baked, since
-    // generateSilhouette's own HEADROOM refit would erase it on L2/L3.
-    const { from: heightMulA = 1, to: heightMulB = 1 } = this._drawHeightMul || {};
-    // Snowline (Stage 4): also a per-section value, read the same way.
-    const { from: snowLineA = 1, to: snowLineB = 1 } = this._drawSnowLine || {};
-    const zGroundY = this._zoomedGroundY(canvas);
-    // Lift the ranges so their ridges actually clear the ground band --
-    // strip bottoms stay tucked safely beneath the ground fill.
-    const yOff = zGroundY + 40 - canvas.height;
-    ctx.save();
-    // Float tilt (CameraDirector.floatTilt): as the camera pulls back, each
-    // range leans as if the vantage point itself is rising past it -- scaled
-    // by the SAME depth ratio that already governs its parallax scroll
-    // speed, so the nearest range (L5) gets the full tilt and the farthest
-    // (L2) barely moves, exactly like their scroll speeds already do.
-    // Pivoted near the range's own base (the ground line) so its foot stays
-    // put and its peak is what visibly swings -- the ground itself never
-    // tilts (see the separate fixed ground transform in draw()), so this
-    // reads as the mountains leaning away from a level floor, not the
-    // floor tilting under them.
+    const { from, to } = this._drawHeightMul;
+    const yOff = this._zoomedGroundY(canvas) + 40 - canvas.height;
+    const halo = this.currentHaloColor();
+    const paint = (profile, alpha) => {
+      const strip = this.stripsFor(profile.name)[layerKey];
+      const geom = this._crestPoints(canvas, strip, scrollX, yOff, layerKey,
+        profile.terrainEnergy ?? 1, lerp(from, to, t));
+      ctx.save();
+      ctx.globalAlpha *= alpha;
+      drawGeometricLayer(ctx, geom, layerKey, tint, halo, this._ridgeMusic.gesture,
+        this._perf?.phenomenaFull ?? true);
+      ctx.restore();
+    };
     const tilt = (this.floatTilt || 0) * (LAYER_RATIOS[layerKey] / LAYER_RATIOS.L5);
+    ctx.save();
     if (tilt) {
-      const pivotX = canvas.width / 2, pivotY = zGroundY;
-      ctx.translate(pivotX, pivotY);
+      const x = canvas.width / 2, y = this._zoomedGroundY(canvas);
+      ctx.translate(x, y);
       ctx.rotate(tilt);
-      ctx.translate(-pivotX, -pivotY);
+      ctx.translate(-x, -y);
     }
-    const wantShimmerSlices = styleDials(this.visualStyle).heatShimmerSlices !== false;
-    const biomeShimmerAlpha = (A.fx === 'heatShimmer' ? 1 - t : 0) + (B.fx === 'heatShimmer' ? t : 0);
-    const applyBiomeShimmer = wantShimmerSlices && biomeShimmerAlpha > 0.05 && layerKey !== 'L5';
-    // Movement II: heat shimmer isn't only SOLAR's signature anymore -- a
-    // hard hype-fast spike reuses the exact same slice-offset trick on the
-    // farthest range, above the horizon, regardless of biome.
-    // Rendered skips the row-slice warp (it paints horizontal hairlines).
-    const applyDynamicShimmer = wantShimmerSlices && layerKey === 'L2' && (this.heatShimmer || 0) > 0.7;
-    if (applyBiomeShimmer || applyDynamicShimmer) {
-      this._drawShimmered(ctx, canvas, stripsA[layerKey], scrollX, yOff);
-    } else {
-      this._drawDancingStrip(ctx, canvas, stripsA[layerKey], scrollX, yOff, layerKey, A.terrainEnergy ?? 1, heightMulA);
-      // Volume before the crest: the skyline stroke has to sit on top of
-      // its own mountain's shading, not under it.
-      this._drawRidgeVolume(ctx, canvas, stripsA[layerKey], scrollX, yOff, layerKey, 1, A.terrainEnergy ?? 1, heightMulA, snowLineA);
-      // Crest rim: full strength at the near anchors (L4/L5), extended to
-      // L2/L3 at reduced alpha (Stage 3) -- gated on heavyPostFx there since
-      // it's a wider live pass across the two biggest ranges on screen.
-      const rimOkA = layerKey === 'L4' || layerKey === 'L5' || !this._perf || this._perf.heavyPostFx;
-      if (rimOkA && A.edgeLight) {
-        this._drawCrest(ctx, canvas, stripsA[layerKey], scrollX, yOff, layerKey, A.edgeLight, CREST_RIM_ALPHA[layerKey] ?? 1, A.terrainEnergy ?? 1, heightMulA);
-      }
-    }
-    if (B !== A && t > 0.02) {
-      ctx.globalAlpha = t;
-      this._drawDancingStrip(ctx, canvas, stripsB[layerKey], scrollX, yOff, layerKey, B.terrainEnergy ?? 1, heightMulB);
-      ctx.globalAlpha = 1;
-      this._drawRidgeVolume(ctx, canvas, stripsB[layerKey], scrollX, yOff, layerKey, t, B.terrainEnergy ?? 1, heightMulB, snowLineB);
-      const rimOkB = layerKey === 'L4' || layerKey === 'L5' || !this._perf || this._perf.heavyPostFx;
-      if (rimOkB && B.edgeLight) {
-        this._drawCrest(ctx, canvas, stripsB[layerKey], scrollX, yOff, layerKey, B.edgeLight, t * (CREST_RIM_ALPHA[layerKey] ?? 1), B.terrainEnergy ?? 1, heightMulB);
-      }
-    }
+    paint(A, 1);
+    if (A !== B && t > 0) paint(B, t);
     ctx.restore();
   }
 
   /** How heaved the furthest range is right now at one screen column, 0..1
    *  (see MountainChoreo.ridgeSwell01). Midio's jump gate rides this, so it
    *  is read from the sim rather than from a draw pass -- it deliberately
-   *  re-derives the same strip-space column position _drawDancingStrip uses
+   *  re-derives the same strip-space column position _crestPoints uses
    *  (worldX through the L2 parallax ratio, delamination included) so the
    *  number describes the range the player is actually looking at.
    *  @param {number} screenX the column to read, in stage space */
@@ -4616,140 +4338,12 @@ export class BiomeManager {
     const cfg = DANCE_LAYERS[FAR_DANCE_LAYER];
     if (!cfg) return 0;
     const kick = ridgeKickEnv(this.tSec * 1000 - this._danceKickMs - cfg.delaySec * 1000) * this._danceKickAmp;
-    const scrollX = this._danceWorldX * CodaDirector.delaminateRatio(LAYER_RATIOS[FAR_DANCE_LAYER], this.unravel);
+    const scrollX = (this._landscapeX ?? this._danceWorldX) * CodaDirector.delaminateRatio(LAYER_RATIOS[FAR_DANCE_LAYER], this.unravel);
     return ridgeSwell01(scrollX + screenX, this.tSec, cfg, kick);
   }
 
-  /** The mountains dance: the strip is drawn in column slices, each riding
-   *  a groove-scaled traveling wave along the ridge, and the whole range
-   *  bounces on kicks — near hills first, far peaks a beat-fraction later
-   *  (per-layer delaySec), a crowd wave rolling into the distance. Column
-   *  phase is computed in scroll-stable strip space so the wave travels
-   *  with time, never jittering with camera scroll. The strips overhang
-   *  the ground band by ~40px, which quietly swallows the bottom gap a
-   *  lifted column would otherwise open. */
-  _drawDancingStrip(ctx, canvas, strip, scrollX, yOff, layerKey, terrainEnergy = 1, heightMul = 1) {
-    const cfg = DANCE_LAYERS[layerKey];
-    if (!cfg) {
-      drawTiledStrip(ctx, strip, scrollX, canvas.width, canvas.height, yOff);
-      return;
-    }
-    const nowMs = this.tSec * 1000;
-    const kick = ridgeKickEnv(nowMs - this._danceKickMs - cfg.delaySec * 1000) * this._danceKickAmp;
-    // Orogeny grows the range, then mountainStripDrawHeight hard-caps so peaks
-    // stay on-frame (ocean/sky remain visible; off-screen summits are useless).
-    // heightMul is the per-section draw-time multiplier (Stage 1 of the
-    // mountain overhaul) -- never baked, since generateSilhouette's own
-    // HEADROOM refit would erase an in-strip height change on L2/L3.
-    const growthMul = orogenyHeightMul(layerKey, clamp01(this.orogenyGrowth || 0))
-      * pullbackHeightMul(layerKey, clamp01(this.pullback01 || 0))
-      * Math.max(0, heightMul);
-    const dh = mountainStripDrawHeight(strip.height, growthMul, canvas.height, this._zoomedGroundY(canvas));
-    const baseY = canvas.height - dh + yOff;
-    // Stage 2 (ridge deformation): summits sharpen on the kick, flanks swell
-    // on sustained energy -- gated by terrainEnergy exactly like the offset
-    // dance above, so a flat/calm biome doesn't deform either.
-    const sustain = this._danceSustain || 0;
-    // Slice width is the dance's sampling resolution, and a quality setting
-    // (PerfGovernor.danceColumnWidth): the step between neighbouring slices
-    // is the offset curve's slope times this width, so narrowing it shrinks
-    // the staircase in the skyline proportionally. _crestPoints must read the
-    // SAME width, or the live crest polyline lands where the blit didn't.
-    const colW = this._danceColW();
-    const w = strip.width;
-    let x = -(((scrollX % w) + w) % w);
-    while (x < canvas.width) {
-      for (let cx = 0; cx < w; cx += colW) {
-        const cw = Math.min(colW, w - cx);
-        // 1px horizontal overlap hides hairline seams between dance columns.
-        const drawW = Math.min(cw + 1, w - cx);
-        const sx = x + cx;
-        if (sx + drawW < 0 || sx > canvas.width) continue;
-        // Offsets at this column's own two BOUNDARIES, not one sample held
-        // flat across it. Drawn with a vertical shear between them, the
-        // column's left edge lands exactly where its left neighbour's right
-        // edge did, so the silhouette is piecewise-linear instead of a
-        // staircase and there is no seam left to hide.
-        //
-        // The old code sampled the LEFT EDGE and held it constant, while the
-        // live crest stroke blended between column CENTERS -- a ramp phase-
-        // shifted half a column from a staircase. That is why the neon ridge
-        // line floated off the fill it traces.
-        const dyL = danceOffset(scrollX + sx, this.tSec, this._danceGroove, kick, cfg, this.fever || 0) * terrainEnergy;
-        const dyR = danceOffset(scrollX + sx + cw, this.tSec, this._danceGroove, kick, cfg, this.fever || 0) * terrainEnergy;
-        // Foot-anchored: this column's own foot (baseY + dh + dy, the same
-        // translation the offset dance already applies) never moves: only
-        // the elevation above it stretches, so a squat foothill barely
-        // grows while this range's own summit visibly heaves.
-        //
-        // The SCALE is read at the column's two boundaries off the same
-        // smooth curve _crestPoints reads, for exactly the reason the offset
-        // above is. It used to be one danceScale() sampled from this column's
-        // own h01 and held flat across it -- a staircase -- while every
-        // overlay traced danceScaleSmooth's ramp. That is the same
-        // step-versus-ramp split the offset comment above describes fixing,
-        // left behind on the sibling term when the shear landed, and it is
-        // worse here than it was there: the offset is a translation, so its
-        // error is uniform, but a scale multiplies HEIGHT ABOVE THE FOOT, so
-        // the mismatch is zero at the foot and largest at the summits, and it
-        // grows with the kick. Measured against a five-summit ridge: 0.4px at
-        // rest, 4.3px on a kick, quantized to the column grid and pulsing at
-        // the kick rate. That is the blocky flicker at the peaks -- the snow
-        // cap, the cast shadow and the strata all tracing a smooth curve the
-        // fill underneath them was not actually drawn on.
-        const scaleL = danceScaleSmooth(strip.ridge, scrollX + sx, kick, sustain, cfg, colW);
-        const scaleR = danceScaleSmooth(strip.ridge, scrollX + sx + cw, kick, sustain, cfg, colW);
-        const colDh = dh * (1 + (scaleL - 1) * terrainEnergy);
-        const colDhR = dh * (1 + (scaleR - 1) * terrainEnergy);
-        const dy = dyL;
-        const footY = baseY + dh + dy;
-        // Top edge from (footY - colDh) to (footY + (dyR - dyL) - colDhR):
-        // the shear now carries the scale ramp as well as the offset, so
-        // neighbouring columns' TOPS meet exactly instead of stepping. The
-        // cost is that the foot picks up the same ramp and tilts by
-        // (colDh - colDhR) -- at most a few px, and the strips already
-        // overhang the ground band by ~40px, which swallows it whole.
-        const shear = ((dyR - dyL) - (colDhR - colDh)) / Math.max(1, cw);
-        if (Math.abs(shear) < 1e-6) {
-          ctx.drawImage(strip, cx, 0, drawW, strip.height, sx, footY - colDh, drawW, colDh);
-        } else {
-          // transform(1, k, 0, 1, 0, 0) maps (x, y) -> (x, y + k*x), so the
-          // destination y is pre-compensated by -k*sx to put the column's
-          // LEFT edge exactly on footY - colDh; the shear then carries it to
-          // footY - colDh + (dyR - dyL) at the right edge. A pure vertical
-          // shear translates the column continuously, which is exactly what
-          // the offset dance is -- the foot stays as glued as it ever was,
-          // it simply arrives at each x by a ramp rather than a jump.
-          ctx.save();
-          ctx.transform(1, shear, 0, 1, 0, 0);
-          ctx.drawImage(strip, cx, 0, drawW, strip.height, sx, footY - colDh - shear * sx, drawW, colDh);
-          ctx.restore();
-        }
-      }
-      x += w;
-    }
-  }
-
-  /** The neon ridge line, drawn LIVE instead of baked into the strip bitmap
-   *  (the old baked stroke tore at every 128px dance-column seam). Walks the
-   *  same danceOffset/growthMul/baseY math _drawDancingStrip uses, but
-   *  smoothly (GeoCrest's ridgeYSmooth/danceOffsetSmooth) so the line stays
-   *  one continuous polyline across every seam and every strip-tile wrap.
-   *  L4 additionally subtracts geoCrestOffset -- the 7-band spectrum,
-   *  sculpted into geological features (cliffs, aretes, knobs, outcrops,
-   *  terraces) fixed to terrain positions -- making it the third, distinct
-   *  equalizer alongside the horizon EQ and the spectrum massif. L5 keeps
-   *  the plain unbroken crest (today's look, minus the tear). */
-  /** The smooth screen-space crest polyline for a dancing range, plus the
-   *  band it encloses. Extracted so the crest stroke and the volume pass
-   *  (depth gradient + peak shoulders) walk one identical curve -- if they
-   *  re-derived it separately, any drift between them would show up as the
-   *  shading peeling away from the skyline it is supposed to belong to. */
-  /** The width _drawDancingStrip is slicing the strip at this frame -- the
-   *  dance's sampling resolution, and a quality setting (see
-   *  PerfGovernor.danceColumnWidth). Read through one accessor so the blit
-   *  and the live crest polyline can never disagree about it: they are the
-   *  same silhouette, and a mismatch puts the crest where the blit isn't. */
+  // Keep the original deformation sampling grid. All painted layers now
+  // trace this curve directly, avoiding hundreds of sheared image draws.
   _danceColW() {
     return this._perf ? this._perf.danceColumnWidth : DANCE_COL_FINE;
   }
@@ -4760,7 +4354,7 @@ export class BiomeManager {
     if (!cfg) return null;
     // Shared per-frame cache (cleared once at the top of draw()): this same
     // (strip, layerKey, scrollX, terrainEnergy, heightMul) combination is
-    // re-derived by _drawRidgeVolume, _drawCrest, and _drawConnectorHills
+    // shared by layers, shadows, distant waves and connector hills
     // for the same frame -- up to ~14x across L2-L5 with a crossfade
     // active. yOff/canvas are constant for the whole frame so they don't
     // need to be in the key.
@@ -4773,10 +4367,12 @@ export class BiomeManager {
       if (hit) return hit;
     }
     const nowMs = this.tSec * 1000;
-    const kick = ridgeKickEnv(nowMs - this._danceKickMs - cfg.delaySec * 1000) * this._danceKickAmp;
+    const music = this._ridgeMusic;
+    const kick = ridgeKickEnv(nowMs - this._danceKickMs - cfg.delaySec * 1000)
+      * this._danceKickAmp * (music?.kickMul ?? 1);
     const growthMul = orogenyHeightMul(layerKey, clamp01(this.orogenyGrowth || 0))
       * pullbackHeightMul(layerKey, clamp01(this.pullback01 || 0))
-      * Math.max(0, heightMul);
+      * Math.max(0, heightMul) * (music?.scaleMul ?? 1);
     const dh = mountainStripDrawHeight(strip.height, growthMul, canvas.height, this._zoomedGroundY(canvas));
     const scale = dh / Math.max(1, strip.height);
     const baseY = canvas.height - dh + yOff;
@@ -4784,8 +4380,9 @@ export class BiomeManager {
     const isGeo = layerKey === 'L4';
     const tSec = this.tSec;
     const fever = this.fever || 0;
-    const groove = this._danceGroove;
-    const sustain = this._danceSustain || 0;
+    const groove = music?.groove ?? this._danceGroove;
+    const sustain = music?.sustain ?? (this._danceSustain || 0);
+    const sharpen = Math.max(kick, music?.gesture ?? 0);
 
     const pts = new Array(Math.ceil(canvas.width / CREST_STEP_PX) + 3);
     let n = 0;
@@ -4799,15 +4396,13 @@ export class BiomeManager {
       // Stage 2 (ridge deformation): foot-anchored per-column scale -- the
       // strip's foot (screen y = baseY + dh) never moves; only the
       // elevation above it stretches, by this column's own relative peak
-      // height (h01, mirroring _drawDancingStrip's raw per-column read,
-      // but smoothly blended across column seams like the rest of this
-      // live curve already is).
+      // height, smoothly blended across column seams.
       const h01 = columnHeight01At(strip.ridge, stripX);
       // danceScaleRamp, not danceScaleSmooth: the ramp is the curve the blit
       // can actually paint (one straight top edge per column), so the crest
       // polyline and every overlay hung off it land ON the fill instead of on
       // a silhouette that was never drawn. See GeoCrest.danceScaleRamp.
-      const rawScale = danceScaleRamp(strip.ridge, stripX, kick, sustain, cfg, colW);
+      const rawScale = danceScaleRamp(strip.ridge, stripX, sharpen, sustain, cfg, colW);
       const localScale = 1 + (rawScale - 1) * terrainEnergy;
       const heightAboveFoot = dh - yR;
       const yRDeformed = dh - heightAboveFoot * localScale;
@@ -4831,76 +4426,6 @@ export class BiomeManager {
       byStrip.set(cacheKey, geom);
     }
     return geom;
-  }
-
-  _drawCrest(ctx, canvas, strip, scrollX, yOff, layerKey, edgeLight, alpha, terrainEnergy = 1, heightMul = 1) {
-    const geom = this._crestPoints(canvas, strip, scrollX, yOff, layerKey, terrainEnergy, heightMul);
-    if (!geom) return;
-    const { pts } = geom;
-    const isGeo = layerKey === 'L4';
-
-    ctx.save();
-    if (isGeo) {
-      let anyLift = false;
-      for (const p of pts) if (p.lift > 1) { anyLift = true; break; }
-      if (anyLift) {
-        ctx.globalAlpha = 0.10 * alpha;
-        ctx.fillStyle = edgeLight;
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y);
-        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-        for (let i = pts.length - 1; i >= 0; i--) ctx.lineTo(pts[i].x, pts[i].y + pts[i].lift);
-        ctx.closePath();
-        ctx.fill();
-      }
-    }
-    // Ridge glow: a soft wide pass (CGI catch-light) rather than stacked
-    // hairline polylines that stripe the sky.
-    const crestDials = styleDials(this.visualStyle);
-    const crestMul = crestDials.crestGlowAlpha ?? 1;
-    if (crestDials.crestStroke !== false && crestMul > 0.02) {
-      const passes = [[7.5, 0.10], [3.2, 0.22], [1.1, 0.38]];
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      // A rim is light spilling over an edge, so it takes its color from the
-      // LIGHT as much as from the biome's own accent. Stroked in raw
-      // `edgeLight` it was a marker pen tracing the mountain in whatever
-      // saturated hue the palette happened to name -- which on a bright
-      // palette reads as neon piping rather than as a backlit ridge.
-      const mineral = strip.ridge?.profile === 'alpine'
-        ? this.lerpCache.get(edgeLight, '#cbd0c7', 0.83)
-        : edgeLight;
-      const rimColor = this.light
-        ? this.lerpCache.get(mineral, this.light.colorHex, RIM_LIGHT_MIX)
-        : mineral;
-      const { r: rr, g: rg, b: rb } = hexToRgb(rimColor);
-      // ...and it has to fall off away from the source. A constant alpha all
-      // the way across the frame is the other half of why it read as an
-      // outline: real rim light is strongest where the ridge faces the light
-      // and nearly gone on the far side. One horizontal gradient per pass
-      // does that in the same single stroke call the flat version cost.
-      const lightX = this.light ? this.light.x : canvas.width * 0.5;
-      const rimGrad = (baseA) => {
-        const grad = ctx.createLinearGradient(0, 0, canvas.width, 0);
-        for (let s = 0; s <= RIM_GRADIENT_STOPS; s++) {
-          const u = s / RIM_GRADIENT_STOPS;
-          const a = baseA * rimGain(u * canvas.width, lightX, canvas.width);
-          grad.addColorStop(u, `rgba(${rr},${rg},${rb},${a.toFixed(4)})`);
-        }
-        return grad;
-      };
-      for (const [lw, a] of passes) {
-        ctx.strokeStyle = rimGrad(a * alpha * crestMul);
-        ctx.globalAlpha = 1;
-        ctx.lineWidth = lw;
-        ctx.beginPath();
-        for (let i = 0; i < pts.length; i++) {
-          if (i === 0) ctx.moveTo(pts[i].x, pts[i].y); else ctx.lineTo(pts[i].x, pts[i].y);
-        }
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
   }
 
   /**
@@ -4936,6 +4461,7 @@ export class BiomeManager {
    * same rung as the connector country it partners with.
    */
   _drawDistantWave(ctx, canvas, { scrollX0, scrollX1, scrollX2 }, A, B, t, alphaMul = 1) {
+    if (this._perf?.level >= 4) return; // seven-band contour still runs
     // `alphaMul` is how the caller crossfades two PROFILES through this pass.
     // The heightMul below is interpolated, but the strip set cannot be: this
     // draws one geometry, and two different biomes have entirely different
@@ -5152,7 +4678,7 @@ export class BiomeManager {
    * see this._castShadowStrength).
    */
   _drawCastShadow(ctx, canvas, farLayerKey, nearLayerKey, scrollFar, scrollNear, A, B, t) {
-    if (this._perf && !this._perf.heavyPostFx) return;
+    if (this._perf && (!this._perf.heavyPostFx || this._perf.level >= 3)) return;
     const strength = this._castShadowStrength || 0;
     if (strength <= 0.002) return;
     const profile = t > 0.5 ? B : A;
@@ -5807,19 +5333,6 @@ export class BiomeManager {
     ctx.restore();
   }
 
-  _drawShimmered(ctx, canvas, strip, scrollX, yOff = 0) {
-    const w = strip.width, h = strip.height;
-    const baseY = canvas.height - h + yOff;
-    let x0 = -(((scrollX % w) + w) % w);
-    const step = 6;
-    for (let sx = x0; sx < canvas.width; sx += w) {
-      for (let row = 0; row < h; row += step) {
-        const offset = 2 * Math.sin(row / 24 + this.tSec * 4);
-        ctx.drawImage(strip, 0, row, w, step, sx + offset, baseY + row, w, step);
-      }
-    }
-  }
-
   /** Reused 1×W facing strip + W×falloff band for the ground relief. */
   _reliefBand(width) {
     const w = Math.max(1, width | 0);
@@ -5908,6 +5421,12 @@ export class BiomeManager {
 
     ctx.save();
     ctx.clip(fillPath);
+
+    if (this.world?.kind === 'alpine') {
+      drawRunway(ctx, canvas.width, canvas.height, crest, worldX, groundColor);
+      ctx.restore();
+      return;
+    }
 
     // 1. Soil horizon. The single most legible "this is ground, not a
     // colored region" cue: a crust of surface material hugging the terrain
@@ -6096,7 +5615,7 @@ export class BiomeManager {
     return out.sort((a, b) => a.depth01 - b.depth01);
   }
 
-  _drawGround(ctx, canvas, worldX, originX, A, B, t, mountainTint = null, tetonNight = null) {
+  _drawGround(ctx, canvas, worldX, originX, A, B, t, mountainTint = null) {
     // Match the mountains' own contrast-corrected tint when it's handed in
     // (draw()'s per-frame guard against a dark palette washing out at
     // night) rather than re-deriving the raw, uncorrected silhouette --
@@ -6116,7 +5635,7 @@ export class BiomeManager {
     // that reads as no ground at all -- just void below the water. The floor
     // is what makes "there is ground here" true on every palette rather than
     // only on the ones that started bright.
-    const groundColor = ensureMinLightness(
+    const groundColor = this.world?.kind === 'alpine' ? groundInk(groundColorRaw) : ensureMinLightness(
       shiftLightness(groundColorRaw, 0.14),
       GROUND_MIN_LIGHTNESS,
     );
@@ -6141,9 +5660,6 @@ export class BiomeManager {
       const strokePath = this._terrainTopPath(bars, canvas.height, false, canvas.width);
       ctx.fillStyle = groundColor;
       ctx.fill(fillPath);
-      const photoGround = tetonNight !== null
-        && drawTetonGround(ctx, canvas, worldX - originX,
-          bars.reduce((top, bar) => Math.min(top, bar.y), this.groundY - 32), tetonNight, fillPath);
       if (seasonTint) {
         ctx.fillStyle = seasonTint;
         ctx.fill(fillPath);
@@ -6161,7 +5677,7 @@ export class BiomeManager {
       // (the top, where the ground meets the ranges) toward this._airColor,
       // and leave the near edge alone at full color. Runs before
       // _drawGroundInterior so the interior detail still reads on top of it.
-      if (this._airColor && bars.length) {
+      if (this.world?.kind !== 'alpine' && this._airColor && bars.length) {
         let minTop = canvas.height;
         for (const bar of bars) if (bar.y < minTop) minTop = bar.y;
         const near = Math.max(minTop + 1, canvas.height);
@@ -6173,7 +5689,7 @@ export class BiomeManager {
         ctx.fillStyle = depth;
         ctx.fill(fillPath);
       }
-      if (!photoGround) this._drawGroundInterior(ctx, canvas, fillPath, bars, groundColor, worldX);
+      this._drawGroundInterior(ctx, canvas, fillPath, bars, groundColor, worldX);
 
       // Terrain relief: clip to the ridge and stamp a 1px-tall facing
       // strip, stretched and faded with depth. A per-pixel strip cannot
@@ -6313,7 +5829,7 @@ export class BiomeManager {
       // the pattern rides the terrain's own vertical motion. Purely
       // decorative texture over the flat fill above it, so the deepest perf
       // rung skips it outright rather than clip+draw for nothing.
-      if (!photoGround && (!this._perf || this._perf.phenomenaFull)) {
+      if (!this._perf || this._perf.phenomenaFull) {
         let minTop = canvas.height;
         for (const bar of bars) if (bar.y < minTop) minTop = bar.y;
         ctx.save();
@@ -6343,7 +5859,7 @@ export class BiomeManager {
         ctx.lineCap = 'round';
         ctx.stroke(strokePath);
       } else {
-        ctx.strokeStyle = photoGround ? 'rgba(198,211,222,0.10)' : 'rgba(255,255,255,0.18)';
+        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
         ctx.lineWidth = 2;
         ctx.lineJoin = 'round';
         ctx.stroke(strokePath);
@@ -6351,9 +5867,6 @@ export class BiomeManager {
     } else {
       ctx.fillStyle = groundColor;
       ctx.fillRect(0, localGroundY, canvas.width, canvas.height - localGroundY);
-      if (!isLake && tetonNight !== null) {
-        drawTetonGround(ctx, canvas, worldX - originX, localGroundY, tetonNight);
-      }
       if (seasonTint) {
         ctx.fillStyle = seasonTint;
         ctx.fillRect(0, localGroundY, canvas.width, canvas.height - localGroundY);

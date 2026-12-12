@@ -2,7 +2,7 @@
 // that pulls back when a performer strays off-frame, and a small beat sway.
 // The Renderer reads shake/roll/zoom from here and applies a fixed framing
 // otherwise.
-import { clamp01 } from '../utils/math.js';
+import { clamp, clamp01, mulberry32 } from '../utils/math.js';
 import { kickEnv } from '../world/MountainChoreo.js';
 
 // Shake was dialed up for a "ferocity" pass (gain 2×, long ring, hard roll).
@@ -108,12 +108,13 @@ export const UNIVERSE_ROLL_MAX = 0.025;  // radians of extra tilt at full pulse
 export const FLOAT_TILT_MAX = 0.05; // radians, at the single nearest range, at full pull-back
 
 export class CameraDirector {
-  constructor() {
+  constructor(seed = 1) {
     this.shakeX = 0;
     this.shakeY = 0;
     this._shakeAmp = 0;
     this._shakeT = 0;
-    this._shakeSeed = Math.random() * 1000;
+    this._shakeSeed = mulberry32(seed)() * 1000;
+    this._panX = this._panY = this._targetX = this._targetY = 0;
 
     this.roll = 0; // radians, applied around screen center by the Renderer
     this._rollAmp = 0;
@@ -134,6 +135,20 @@ export class CameraDirector {
    *  toward. See zoomTargetForOffFrame's doc for what to pass in. */
   setZoomTarget(screenXs, stageW) {
     this._zoomTarget = zoomTargetForOffFrame(screenXs, stageW);
+  }
+
+  /** Track the action across a beat, never the instantaneous velocity of a
+   * rotating mesh. Positive Y reveals room overhead. The camera leads a
+   * scored vault, stays wide through the reply, then relaxes on landing. */
+  followCast(screenXs, stageW, { runUp, altitude, buildUp, reprise }) {
+    this.setZoomTarget(screenXs, stageW);
+    const rise = clamp01((altitude - 110) / 220);
+    const anticipation = Math.max(runUp, rise * 0.65);
+    const extent = Math.max(...screenXs) / stageW;
+    this._targetX = clamp((0.49 - extent) * 105, -21, 15);
+    this._targetY = 16 * anticipation + 5 * rise;
+    const pull = 0.105 * anticipation + 0.035 * buildUp + 0.012 * Math.min(2, reprise);
+    this._zoomTarget = Math.min(this._zoomTarget, 1 - pull);
   }
 
   shake(amplitudePx) {
@@ -215,8 +230,10 @@ export class CameraDirector {
       swayY = sway.y;
     }
 
-    this.shakeX = shakeX * motionMul + driftX + swayX;
-    this.shakeY = shakeY * motionMul + driftY + swayY;
+    this._panX += (this._targetX - this._panX) * (1 - Math.exp(-dtSec / 0.65));
+    this._panY += (this._targetY - this._panY) * (1 - Math.exp(-dtSec / 0.33));
+    this.shakeX = clamp((shakeX + this._panX) * motionMul + driftX + swayX, -46, 46);
+    this.shakeY = clamp((shakeY + this._panY) * motionMul + driftY + swayY, -46, 46);
 
     // Zoom: critically-damped-ish exponential ease toward _zoomTarget, same
     // discipline as the shake/roll ring-downs above -- it must never snap

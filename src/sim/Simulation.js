@@ -4,6 +4,7 @@
 import { Role } from '../core/NoteEvent.js';
 import { Lane, laneCounts } from '../core/Casting.js';
 import { MAX_LATENCY_MS } from '../core/ChoreoClock.js';
+import { localBeatPeriodMs } from '../audio/BeatGrid.js';
 import { skidOffset, skidParams, tractionFrom } from './Traction.js';
 import { Midio } from './Midio.js';
 import { JumpController, A, GAMMA, W, H_BASE, D_MIN, quantizeJumpVel } from './JumpController.js';
@@ -27,7 +28,7 @@ import { VibeDirector } from './VibeDirector.js';
 import { epicBiasForKind } from '../lyrics/SectionFusion.js';
 import { EnsembleDirector } from './EnsembleDirector.js';
 import { BeatAnchor } from './BeatAnchor.js';
-import { ExcursionDirector } from './ExcursionDirector.js';
+import { PerformanceScore } from './PerformanceScore.js';
 import { ApotheosisDirector } from './ApotheosisDirector.js';
 import { KeyDirector } from './KeyDirector.js';
 import { CodaDirector } from './CodaDirector.js';
@@ -39,7 +40,7 @@ import { WorldAssembly } from '../world/WorldAssembly.js';
 import { GroundField } from '../world/GroundField.js';
 import { PerfGovernor } from '../render/PerfGovernor.js';
 import { HighlightReel } from '../render/HighlightReel.js';
-import { clamp01, hashSeed } from '../utils/math.js';
+import { clamp, clamp01, hashSeed, lerp } from '../utils/math.js';
 import { resolveSongSeed } from '../utils/seed.js';
 import { hexToRgb, hslToRgb } from '../utils/color.js';
 import { buildNoteChart } from './NoteChart.js';
@@ -53,7 +54,7 @@ import { FeverMeter } from './FeverMeter.js';
 import { LatencyCalibrator } from './LatencyCalibrator.js';
 import { SyncMonitor } from './SyncMonitor.js';
 import { GrooveFingerprint } from './GrooveFingerprint.js';
-import { OpeningDirector } from './OpeningDirector.js';
+import { OpeningDirector, MAX_HOLD_MS } from './OpeningDirector.js';
 import { WeatherDirector } from './WeatherDirector.js';
 import { OrogenyDirector } from '../world/OrogenyDirector.js';
 import { QuakeDirector } from './QuakeDirector.js';
@@ -93,30 +94,31 @@ export class Simulation {
     this._outputLatencyFn = typeof outputLatencyMs === 'function' ? outputLatencyMs : null;
     this.visualLagMs = 0;
 
-    // Casting (Casting.js): which character performs which line, decided by
-    // the adapters from track names / stem filenames / spectra. Empty lanes
-    // fall back to the pre-casting wiring so an untagged timeline (the
-    // procedural demo, old fixtures) behaves exactly as before.
+    // Preserve stem/spectral assignments. With a missing lane choose a
+    // musical fallback per performer, leaving chord stacks off the attack bus.
     const lanes = laneCounts(conductor.timeline);
-    // The one resolver: these three booleans drive ALL routing below (the
-    // Midasus/Broshi filters, the accent filter, and _takeoffAccent), so a
-    // fallback rule can never desync between consumers. this.casting is a
-    // read-only summary derived from the same booleans (debug/UI only).
+    const hasBass = conductor.timeline.some(e => e.role === Role.BASS);
     this._midasusCleanLane = lanes[Lane.MIDASUS] > 0;
     this._broshiBassLane = lanes[Lane.BROSHI] > 0;
     this._midioLeadLane = lanes[Lane.MIDIO] > 0;
     this.casting = {
       midasus: this._midasusCleanLane ? 'clean-lane' : 'melody',
-      broshi: this._broshiBassLane ? 'bass-lane' : 'melody',
-      midio: this._midioLeadLane ? 'lead-lane' : 'bass',
+      broshi: this._broshiBassLane ? 'bass-lane' : hasBass ? 'bass' : 'kick',
+      midio: this._midioLeadLane ? 'lead-lane' : 'melody',
       counts: lanes,
     };
     this._midioAccentFilter = this._midioLeadLane
-      ? (e) => e.lane === Lane.MIDIO
-      : (e) => e.role === Role.BASS;
+      ? e => e.lane === Lane.MIDIO
+      : e => e.role === Role.MELODY;
+    this._leadCursor = 0;
+    this._lastSoloMs = -Infinity;
+    this._heardMs = -Infinity;
 
     this.midio = new Midio();
+    this._runX = this.midio.screenX;
+    this._exchangePx = 0;
     this.jump = new JumpController(paramBus);
+    this.jump.beatPeriodMs = 60000 / bpm;
     // Player beat-anchor (BeatAnchor.js): a tap anywhere marks where the
     // player feels the pulse. It's a phase/period REFERENCE the ensemble
     // and jump scheduler pull toward, alongside (never replacing) the
@@ -142,17 +144,17 @@ export class Simulation {
     // for why the schedule was previously "occasionally outstanding,
     // usually weird" (an EMA only matches steady four-on-the-floor).
     this.jump.setKickTimes(conductor.timeline.filter((e) => e.role === Role.RHYTHM && e.kick).map((e) => e.tMs));
-    this.camera = new CameraDirector();
     this.comboSystem = new ComboSystem();
     // Resolved early (only needs conductor/pinnedSeed) so ImpactFX -- splat
     // color pick, mote spread -- is seeded per-song instead of always
     // replaying identically off the ImpactFX default seed.
     const songSeed = resolveSongSeed(conductor, pinnedSeed);
     this.songSeed = songSeed;
+    this.camera = new CameraDirector(songSeed);
     this.impactFX = new ImpactFX(songSeed);
     this.rippleFX = new RippleFX();
     this.telegraph = new TelegraphScanner();
-    this.obstacles = new ObstacleSpawner(paramBus);
+    this.obstacles = new ObstacleSpawner(paramBus, { seed: hashSeed(songSeed + ":motifs") });
 
     // Autoplay: Midio performs the song himself. The chart is the offline
     // jump predictor's own takeoff schedule (see NoteChart.js) -- "perform
@@ -195,10 +197,13 @@ export class Simulation {
 
     this.midasus = new Midasus(conductor.timeline, this.midio, {
       groundY: this.midio.groundY, ceilingY: 40, stageW: canvasWidth, stageH: canvasHeight,
+      seed: hashSeed(songSeed + ':midasus'),
       noteFilter: this._midasusCleanLane ? (e) => e.lane === Lane.MIDASUS : null,
     });
     this.broshi = new Broshi(conductor, paramBus, {
-      hopFilter: this._broshiBassLane ? (e) => e.lane === Lane.BROSHI : null,
+      seed: hashSeed(songSeed + ':broshi'),
+      hopFilter: this._broshiBassLane ? e => e.lane === Lane.BROSHI
+        : hasBass ? e => e.role === Role.BASS : e => e.role === Role.RHYTHM && e.kick,
     });
     this.broshi._lastBarPeriodMs = (60000 / bpm) * 4;
 
@@ -222,7 +227,6 @@ export class Simulation {
     this.keyDirector = new KeyDirector();
     this.coda = new CodaDirector(conductor.durationMs || 0);
     this.ensemble = new EnsembleDirector(songSeed, { stageW: canvasWidth, stageH: canvasHeight });
-    this.excursions = new ExcursionDirector(conductor.durationMs || 0);
     this.gnat = new GnatGag(songSeed, { canvasWidth, canvasHeight });
     this.groundField = new GroundField(this.midio.groundY, {
       conductor, durationMs: conductor.durationMs, songSeed,
@@ -275,6 +279,10 @@ export class Simulation {
     // Orogeny: the mountains visibly build across the song, peaking at its
     // energy climax, then subside through the rest of the runtime.
     this.orogeny = new OrogenyDirector(energyCurves, conductor.durationMs || 0, conductor.barGrid);
+    this.score = new PerformanceScore({
+      timeline: conductor.timeline, leadFilter: this._midioAccentFilter, sections: this.biomes.sections,
+      climaxMs: this.orogeny.climaxMs, durationMs: conductor.durationMs, seed: songSeed,
+    });
 
     // Disasters: large-scale hazard events, arbitrated by DisasterDirector
     // and anchored to the song's own energy climax (the same one orogeny
@@ -333,26 +341,11 @@ export class Simulation {
         // with the beat grid everything is choreographed against. Scattered
         // kicks mean the tempo read is wrong, which is what "the characters
         // are moving randomly" actually looks like from the outside.
-        this.syncMonitor.onKick(evt.tMs, this.jump.beatPeriodMs, this.beatAnchor.anchorMs);
+        this.syncMonitor.onKick(evt.tMs, this.beatAnchor.periodMs, this.beatAnchor.anchorMs);
         this.groundField.kickGlow(this.worldX, evt.tMs, evt.vel);
         this.midasus.voyage.onKick(evt.vel); // deep-space sparkle burst (self-gated on phase)
         if (this.apotheosis.active) this.performer.captureGoldAfterimage(this.midio, this.timeMs);
       }
-    }));
-
-    // Midio's accent line: when the casting found a lead lane (synth leads,
-    // driven guitars, horns -- see Casting.js), his extra mid-air beats ride
-    // THAT line; otherwise the pre-casting bass anchoring stands. Either
-    // way an onset while airborne can pop an extra beat mid-air -- a busy
-    // line makes him fly busier, a sparse one leaves him be. Guarded so it
-    // never risks the chart's own clearance guarantee.
-    this._unsub.push(conductor.on('*', (evt) => {
-      if (!this._midioAccentFilter(evt)) return;
-      if (!this.jump.airborne) return;
-      const grant = this.airSeq.tryConsume(evt.tMs);
-      if (!grant) return;
-      const performed = this.jump.airJump({ tMs: evt.tMs, vel: evt.vel }, grant.boostMul * 0.8, grant);
-      if (!performed) this.airSeq.refund();
     }));
 
     // Slippery surfaces (Traction.js): settled snow turns landings into
@@ -481,7 +474,7 @@ export class Simulation {
       // spans, so these hops stay clearable-safe.
       // Same far-range gate the chart taps go through (RidgeAnchor.js): a
       // roll under a sunk skyline is danced out on the ground, not hopped.
-      if (evt.kind === 'holdTick' && !this.jump.airborne && this.ridgeAnchor.open) {
+      if (evt.kind === 'holdTick' && !this.jump.airborne && this.ridgeAnchor.open && !this.gesture.reserved) {
         this.jump.onPlayerTap({ tMs: evt.tMs, vel: 0.55 });
       }
       this.scoreKeeper.applyEvent(evt, this.comboSystem.displayM);
@@ -515,15 +508,33 @@ export class Simulation {
     }
   }
 
-  /** How hard Midio's own line is hitting at a takeoff instant, 0..1: the
-   *  nearest lead-lane note's velocity when the casting found a lead lane,
-   *  else the live bass band (the pre-casting behavior). */
   _takeoffAccent(tMs) {
-    if (this._midioLeadLane) {
-      const e = this.conductor.nearestEventMs((evt) => evt.lane === Lane.MIDIO, tMs, 120);
-      return e ? e.vel : 0;
+    const e = this.conductor.nearestEventMs(this._midioAccentFilter, tMs, 120);
+    return e ? e.vel : 0;
+  }
+
+  // Grounded accents can launch a leap even without a kick. Airborne
+  // accents spend the existing per-phrase budget. On a busy lead line
+  // preserve the scheduled landing instead of restarting every frame.
+  _playLead(heardMs) {
+    const { leads } = this.score;
+    while (this._leadCursor < leads.length && leads[this._leadCursor].tMs <= heardMs) {
+      const evt = leads[this._leadCursor++];
+      this.performer.onLead(evt);
+      if (this.gesture.reserved || evt.vel < 0.43) continue;
+      this.jump.update(evt.tMs);
+      if (!this.jump.airborne) {
+        if (evt.tMs - this._lastSoloMs < 2 * this.jump.beatPeriodMs) continue;
+        const endMs = this.score.landingAfter(evt.tMs, this.jump.beatPeriodMs);
+        if (endMs == null) continue;
+        this._lastSoloMs = evt.tMs;
+        this.jump.performArc({ tMs: evt.tMs, endMs, vel: evt.vel,
+          height: H_BASE * (0.5 + 0.85 * evt.vel) * this.paramBus.live.jumpHeight });
+      } else if (evt.tMs - this.jump.jumpStartMs > 140 && this.jump.jumpStartMs + this.jump.D - evt.tMs > 105) {
+        const grant = this.airSeq.tryConsume(evt.tMs);
+        if (grant && !this.jump.airJump(evt, grant.boostMul * 0.8, grant)) this.airSeq.refund();
+      }
     }
-    return this.energyCurves ? clamp01(this.energyCurves.sample(1, tMs)) : 0;
   }
 
   /** The user's cursor position in stage coordinates (main.js maps client
@@ -579,6 +590,28 @@ export class Simulation {
     return best;
   }
 
+  /** Position a freshly constructed segment before the player's short
+   * preroll. Keep the immutable analysis, skip spent events, and let future
+   * notes inside the anticipation horizon prime their motion (#257). */
+  seek(ms) {
+    const latency = clamp(this._outputLatencyFn?.() || 0, 0, MAX_LATENCY_MS);
+    const heard = Math.max(0, ms - latency);
+    this.conductor.seekTo(ms, { primeAhead: true });
+    this.cues.seekTo(ms);
+    this._autoplayCursor = this.judge.seekTo(heard);
+    this._leadCursor = this.score.leadCursorAt(heard);
+    while (this.midasus.i < this.midasus.q.length && this.midasus.q[this.midasus.i].tMs < heard) this.midasus.i++;
+    const spans = this.noteChart.holdSpans;
+    while (this._holdSpanIdx < spans.length && spans[this._holdSpanIdx].toMs <= heard) this._holdSpanIdx++;
+    this.disasters.seekTo(ms);
+    this.biomes._lastSectionIdx = null;
+    this.worldX = ms * WORLD_SPEED_PX_S * this.paramBus.live.scrollSpeed / 1000;
+    if (ms >= MAX_HOLD_MS) { this.opening.holding = false; this.opening.gain = 1; }
+    this.hype.fast = this.hype.slow = this.energyCurves?.globalEnergyNorm(ms) ?? 0.3;
+    this.step(0, ms);
+    this.prev = this.curr;
+  }
+
   /** Tear down every subscription this sim (and its owned subsystems) made
    *  on the shared conductor. Must run before the sim is discarded --
    *  conductor outlives every song, so a replay that skips this leaves the
@@ -630,7 +663,17 @@ export class Simulation {
     // against land on the same frame.
     this.cues.update(nowMs);
     this._applyCues(nowMs);
-    this._driveAutoplay(nowMs);
+    // Heard time is monotone even on a live Bluetooth trim change. A
+    // time change from the seekbar starts a new segment instead.
+    const heardMs = this._heardMs = Math.max(this._heardMs, nowMs - this.visualLagMs);
+    this.jump.beatPeriodMs = localBeatPeriodMs(this.conductor.barGrid, heardMs,
+      this.jump.beatPeriodMs, this.beatAnchor);
+    this.broshi._lastBarPeriodMs = this.jump.beatPeriodMs * 4;
+    this.gesture = this.score.at(heardMs);
+    this._driveAutoplay(heardMs);
+    this._playLead(heardMs);
+    const vault = this.gesture.jump;
+    if (vault && vault.tMs !== this.jump.jumpStartMs) this.jump.performArc(vault);
 
     // The far skyline's swell at Midio's own column decides whether the
     // notes about to drain become leaps or footwork. Read off last frame's
@@ -645,7 +688,7 @@ export class Simulation {
     // plant Midio motionless for the whole hold span (often seconds).
     // Chart/player taps never silently vanish mid-hang: onPlayerTap force-
     // cuts the current arc if needed (see JumpController).
-    while (this.inputQueue.length && this.inputQueue[0].tMs <= nowMs) {
+    while (this.inputQueue.length && this.inputQueue[0].tMs <= heardMs) {
       const ev = this.inputQueue.shift();
       if (ev.kind === 'down') {
         const res = this.judge.onTapDown(ev.tMs);
@@ -676,7 +719,8 @@ export class Simulation {
         // An arc already in the air is never cut short by the gate closing;
         // it lands on schedule as always.
         let performed = false;
-        if (this.ridgeAnchor.open) {
+        const solo = this.jump.airborne && this.jump.jumpStartMs === this._lastSoloMs;
+        if (!this.gesture.reserved && !solo && this.ridgeAnchor.open) {
           if (this.jump.airborne) {
             // A tap in the last ~80ms of an arc IS the landing, not a
             // double-jump. Autoplay's next chart note is almost always that
@@ -697,7 +741,7 @@ export class Simulation {
         this.judge.onTapUp(ev.tMs);
       }
     }
-    this.judge.update(nowMs);
+    this.judge.update(heardMs);
     this._applyJudgeEvents();
     this.fever.update(nowMs, dtSec, this.energyCurves);
     this.calm.update(nowMs, dtSec, this.energyCurves);
@@ -797,9 +841,9 @@ export class Simulation {
     // section cuts) hangs off this one grid origin.
     const gridFix = this.syncMonitor.consumeCorrection();
     if (gridFix != null) this.beatAnchor.anchorMs += gridFix;
-    this.ensemble.update(nowMs, dtSec, this.vibe, this.jump.beatPeriodMs, this.beatAnchor, this.hype.buildUp);
-    this.ensemble.phraseMoves(nowMs - this.visualLagMs, this.phrases, this.jump.beatPeriodMs,
-      (0.65 + 0.35 * this.vibe.epic) * (this.reducedFlash ? 0.45 : 1));
+    this.ensemble.update(heardMs, dtSec, this.vibe, this.jump.beatPeriodMs, this.beatAnchor, this.hype.buildUp);
+    this.ensemble.phraseMoves(heardMs, this.phrases, this.jump.beatPeriodMs,
+      (0.65 + 0.35 * this.vibe.epic) * (this.reducedFlash ? 0.45 : 1), this.gesture);
     // A scene transition is a rare cue for the whole trio to share a brief
     // tumble accent (see EnsembleDirector.maybeTumble) -- one-frame lag
     // against biomes.update() below is inaudible/invisible at 16ms.
@@ -819,14 +863,29 @@ export class Simulation {
       this.ensemble.maybeDisc(nowMs, this._pendingDiscReason, this.vibe.epic);
       this._pendingDiscReason = null;
     }
-    // Midio roams toward his ensemble anchor -- slow, never gameplay-fast.
-    const dxA = this.ensemble.anchors[0].x + this.ensemble.parts[0].travel - this.midio.screenX;
-    this.midio.screenX += Math.max(-30 * dtSec, Math.min(30 * dtSec, dxA));
-    this.jump.update(nowMs);
-    this.midio.y = this.jump.y;
-
+    // Exchange lanes only in a planned vault. Divide lateral travel
+    // between the runners and the tracking camera so the ground keeps
+    // scrolling forward. Pull Broshi gently into the starting lane first.
+    const { exchange, reach, clearance, climax } = this.gesture;
+    const target = this.ensemble.anchors[0].x + this.ensemble.parts[0].travel;
+    this._runX += clamp(target - this._runX, -47 * dtSec, 47 * dtSec);
+    const lane = Math.max(244, this._runX);
+    const stride = 204;
+    const advance = stride * (exchange || 0);
+    this.worldX += (advance - this._exchangePx) * 0.5;
+    this._exchangePx = advance;
+    this.midio.screenX = exchange == null ? this._runX : lerp(this._runX, lane, reach) + advance;
+    const passingX = exchange == null ? null :
+      lerp(this.broshi.screenX || lane + stride, lane + stride - advance, reach);
+    this.jump.update(heardMs);
     this.groundField.update(nowMs, dtSec, this.worldX, this.energyCurves, this.calm.level);
     this.midio.groundY = this.groundField.heightAt(this.worldX);
+    // Leave room for the full spinning prism, its orbit and the 64px
+    // camera reserve. Compress only very high double-jump chains.
+    const arcRoom = Math.max(1, this.midio.groundY - 228);
+    const soft = 0.72 * arcRoom;
+    this.midio.y = this.jump.y <= soft ? this.jump.y :
+      soft + (arcRoom - soft) * Math.tanh((this.jump.y - soft) / (arcRoom - soft));
     if (this.groundField.justRecovered) this.camera.shake(5.5);
 
     if (this.jump.pendingAirJump) {
@@ -857,9 +916,9 @@ export class Simulation {
 
     if (this.jump.pendingLanding) {
       const nearestKick = this.conductor.nearestEventMs(
-        (e) => e.role === Role.RHYTHM && e.kick, nowMs, CLEAN_WINDOW_MS + 20,
+        e => (e.role === Role.RHYTHM && e.kick) || this._midioAccentFilter(e), heardMs, CLEAN_WINDOW_MS + 20,
       );
-      const isClean = ComboSystem.isCleanLanding(nowMs, nearestKick ? nearestKick.tMs : null);
+      const isClean = ComboSystem.isCleanLanding(heardMs, nearestKick ? nearestKick.tMs : null);
       const I = ImpactFX.intensity(this.jump.pendingLanding.vLandPxMs, V_REF);
       this.comboSystem.onLanding(nowMs, isClean);
       this.performer.onLanding(nowMs, this.comboSystem.justClean, this.comboSystem.displayM, I);
@@ -929,26 +988,8 @@ export class Simulation {
     this.impactFX.step(dtSec);
     this.rippleFX.update(dtSec * 1000);
 
-    // Decides whether Midasus or Broshi leaves the ensemble this frame;
-    // triggering here (before their own update() calls below) means a
-    // freshly-launched excursion starts animating in this very frame
-    // rather than waiting one extra tick.
-    const burrowWasActive = this.broshi.burrow.active;
-    const chorusText = this.biomes.currentKind === 'chorus'
-      ? this.biomes.currentSectionText : null;
-    this.excursions.update(nowMs, dtSec, {
-      vibe: this.vibe, calm: this.calm, hype: this.hype, energyCurves: this.energyCurves,
-      conductor: this.conductor, midasus: this.midasus, broshi: this.broshi, worldX: this.worldX,
-      chorusText,
-    });
-    // He punches through the ground on the way down -- the screen itself
-    // takes a small crack where he broke the surface, same glass-fracture
-    // language FractureEngine already draws elsewhere (see also justSurfaced
-    // below, the eruption's matching crack on the way back up).
-    if (!burrowWasActive && this.broshi.burrow.active) {
-      this.fracture.spawnSurfaceCrack(this.broshi.screenX, this.midio.groundY, this.camera);
-    }
-
+    // Automatic voyages and burrows take a principal offstage. Their
+    // explicit developer hooks remain available for isolated previews.
     // The cursor idles out after a couple of seconds of stillness.
     if (this.pointer.active && nowMs - this.pointer.lastMoveMs > 2500) this.pointer.active = false;
     // Points of interest for the hyper-curious baby stars: Midio, Broshi, and
@@ -964,12 +1005,14 @@ export class Simulation {
     }
 
     this.midasus.update(nowMs, dtSec, this.calm.level, {
-      part: this.ensemble.parts[2],
+      part: this.ensemble.parts[2], reducedFlash: this.reducedFlash, beatPeriodMs: this.jump.beatPeriodMs,
+      celestial: this.biomes.celestialAnchor, climax,
+      midioDrawX: this.midio.screenX + this.midio.slipX, midioY: this.midio.renderY,
       x: this.ensemble.anchors[2].x, y: this.ensemble.anchors[2].y,
       phase: this.ensemble.phase(2), melt: 2 + 4.5 * this.vibe.epic, epic: this.vibe.epic,
       interests: babyInterests, pointer: this.pointer,
       // Soft spacing: last-frame Broshi position (good enough for gentle push).
-      broshiX: this.broshi.renderX, broshiY: this.midio.groundY - this.broshi.hopY - 20,
+      broshiX: passingX ?? this.broshi.renderX, broshiY: this.broshi.groundY - this.broshi.hopY - 20,
       // Rare shared transition tumble (see EnsembleDirector.maybeTumble).
       tumbleRotX: this.ensemble.rotX(2), tumbleRotY: this.ensemble.rotY(2),
       // Shared build-up swell (EnsembleDirector.swell) -- see Broshi/Renderer for the other two.
@@ -1012,7 +1055,8 @@ export class Simulation {
       this.camera.shake(5);
     }
     this.broshi.update(nowMs, dtSec, this.midio, this.energyCurves, this.worldX, this.midio.groundY, this.calm.level, {
-      part: this.ensemble.parts[1],
+      part: this.ensemble.parts[1], reducedFlash: this.reducedFlash, beatPeriodMs: this.jump.beatPeriodMs,
+      passingX, midAirClearance: clearance || 0, climax,
       trailX: this.ensemble.anchors[1].x + this.ensemble.parts[1].travel, phase: this.ensemble.phase(1), melt: 1.8 + 4 * this.vibe.epic,
       // He needs to know how wide the shot is, or he cannot tell that the
       // formation anchor has roamed him off the left edge.
@@ -1155,12 +1199,14 @@ export class Simulation {
     const onFrameXs = [this.midio.screenX];
     if (!this.broshi.burrow.active) onFrameXs.push(this.broshi.screenX);
     if (!this.midasus.voyage.active) onFrameXs.push(this.midasus.p.x);
-    this.camera.setZoomTarget(onFrameXs, this.stageW);
+    this.camera.followCast(onFrameXs, this.stageW, {
+      altitude: this.midio.y, runUp: reach, buildUp: this.hype.buildUp, reprise: this.gesture.reprise,
+    });
     // Beat sway input: ms since the most recent beat-grid crossing, from the
     // SAME anchor (live song tempo from the first beat, refined by any
     // player taps) everything else that locks to the beat already reads.
     const beatPeriodMs = Math.max(1, this.beatAnchor.periodMs);
-    const beatTauMs = ((nowMs - this.beatAnchor.anchorMs) % beatPeriodMs + beatPeriodMs) % beatPeriodMs;
+    const beatTauMs = ((heardMs - this.beatAnchor.anchorMs) % beatPeriodMs + beatPeriodMs) % beatPeriodMs;
     const beatEnergy = Math.max(this.vibe.epic, this.hype.surge);
     this.camera.update(dtSec, this.calm.level, this.reducedFlash, beatTauMs, beatEnergy, this.parallelUniverse.pulse);
     this.paramBus.step();
@@ -1187,6 +1233,7 @@ export class Simulation {
   _snapshot() {
     return {
       worldX: this.worldX,
+      midioX: this.midio.screenX,
       midioY: this.midio.renderY,
       slipX: this.midio.slipX || 0,
       scaleX: this.midio.scaleX,
@@ -1199,6 +1246,8 @@ export class Simulation {
   lerpState(alpha) {
     const p = this.prev, c = this.curr;
     const lerp = (a, b) => a + (b - a) * alpha;
+    // Older snapshots predate lane exchanges and hold only the skid.
+    const midioX = lerp(p.midioX ?? this.midio.screenX, c.midioX ?? this.midio.screenX);
     return {
       // midioX doubles as the world->screen ORIGIN for ground, obstacles,
       // burrow, and impact FX (Renderer passes it as originX), so the skid
@@ -1207,8 +1256,8 @@ export class Simulation {
       // where his own body (mesh, shadow, afterimages) actually renders:
       // origin plus the interpolated skid.
       worldX: lerp(p.worldX, c.worldX),
-      midioX: this.midio.screenX,
-      midioDrawX: this.midio.screenX + lerp(p.slipX ?? 0, c.slipX ?? 0),
+      midioX,
+      midioDrawX: midioX + lerp(p.slipX ?? 0, c.slipX ?? 0),
       midioY: lerp(p.midioY, c.midioY),
       scaleX: lerp(p.scaleX, c.scaleX),
       scaleY: lerp(p.scaleY, c.scaleY),

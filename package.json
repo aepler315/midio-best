@@ -3,9 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Rhythm side-scroller with free song search + optional Soulseek (bundled slskd, no API keys in the UI).",
+  "description": "Three wireframe performers and a geometric landscape choreographed to local recordings.",
   "scripts": {
     "build": "node tools/build-site.mjs",
+    "build:portable": "node tools/build-portable.mjs",
     "start": "node tools/serve.js",
     "dev": "node tools/serve.js 8080",
     "test": "node --test",
@@ -18,6 +19,7 @@
     "slsk-client": "^1.1.0"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "playwright": "^1.48.0"
   }
 }

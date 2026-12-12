@@ -101,8 +101,8 @@ export function drawMeshEdges(ctx, mesh, restLengths, points, baseHueDeg, {
   if (outline) {
     const o = outline === true ? {} : outline;
     ctx.save();
-    ctx.strokeStyle = o.color || 'rgba(7,10,20,0.85)';
-    ctx.lineWidth = widthBase + (o.widthAdd ?? 2.4);
+    ctx.strokeStyle = o.color || 'rgba(7,10,30,0.68)';
+    ctx.lineWidth = widthBase + widthGlow * 0.74 + (o.widthAdd ?? 2.4);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -161,7 +161,7 @@ export function drawMeshEdges(ctx, mesh, restLengths, points, baseHueDeg, {
       }
     }
 
-    if (glow > 0.15) {
+    if (glow > 0.15 && !outline) {
       ctx.strokeStyle = `hsla(${hue.toFixed(0)}, ${sat.toFixed(0)}%, ${lightness.toFixed(0)}%, ${(alpha * 0.35).toFixed(2)})`;
       ctx.lineWidth = widthBase + widthGlow * glow + 3;
       ctx.beginPath();
@@ -203,7 +203,7 @@ export function drawGlowHalo(ctx, cx, cy, rx, ry, hueDeg, alpha, { sat = 70, lig
   const r = Math.max(rx, ry);
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  ctx.globalAlpha = alpha;
+  ctx.globalAlpha *= alpha;
   const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
   g.addColorStop(0, `hsl(${hueDeg.toFixed(0)},${sat}%,${light}%)`);
   g.addColorStop(1, `hsla(${hueDeg.toFixed(0)},${sat}%,${light}%,0)`);

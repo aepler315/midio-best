@@ -58,7 +58,9 @@ test('MIDI load pipeline: parse → energy curves → custom biome (drag/upload 
 test('the recording player does not load a synthesizer or a demo', () => {
   const text = readFileSync(join(root, 'src/main.js'), 'utf8');
   assert.doesNotMatch(text, /SimpleSynth|Sf2Synth|SynthRouter|FontRecommender|DemoSong/);
-  assert.match(text, /audioEngine\.playBuffer\(audioBuffer\)/);
+  assert.match(text, /audioEngine\.playBuffer\(audioBuffer, startMs \/ 1000\)/);
+  assert.doesNotMatch(text, /audioEngine\??\.(duck|fadeToSilence)/);
+  assert.match(text, /nowMs >= lastAudioBuffer\.duration \* 1000/);
 });
 
 test('audio load path in main.js offers worlds instead of starting immediately', () => {

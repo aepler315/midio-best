@@ -1,21 +1,20 @@
-// The title stage layers a distant galaxy, searchlights in suspended mist,
+// The title stage layers a geometric twilight, searchlights in suspended mist,
 // the trio on a lit floor, and near-field dust. The light cues follow the
 // backdrop clock since this stage is visible before a song starts.
 import { MIDIO_MESH, BROSHI_BODY, BROSHI_HEAD, BROSHI_EYE, BROSHI_TAIL, MIDASUS_MESH } from '../render/meshes.js';
-import { computeRestLengths, drawMeshPart, drawGlowHalo } from '../render/MeshDrawer.js';
+import { computeRestLengths, drawMeshPart } from '../render/MeshDrawer.js';
 import { spectralHue } from '../render/stellar.js';
 import { MIDIO_IDENTITY_HUE, broshiSurfaceHue, midasusSurfaceHue } from '../render/ColorLaw.js';
 import { spectralTokens } from '../render/spectral.js';
-import { drawGalacticPlane, drawRingSystem } from '../render/StellarSystem.js';
 import { mulberry32 } from '../utils/math.js';
 
-export const STAR_COUNT = 140;
+export const STAR_COUNT = 355;
 export const NEBULA_COUNT = 3;
 const LIGHT_CUE_PERIOD = 8;
 const SEARCHLIGHTS = [
-  { x: 0.12, y: 0.24, aim: 0.31, floor: 0.88, hue: 186, cue: 0.16, phase: 0.4 },
-  { x: 0.93, y: 0.40, aim: 0.73, floor: 0.81, hue: 38, cue: 0.46, phase: 2.3 },
-  { x: 0.06, y: 0.50, aim: 0.50, floor: 0.98, hue: 273, cue: 0.77, phase: 4.1 },
+  { x: 0.09, y: 0.28, aim: 0.27, hue: 186, cue: 0.16, phase: 0.4 },
+  { x: 0.844, moon: true, aim: 0.74, hue: 300, cue: 0.46, phase: 2.3 },
+  { x: 0.23, y: 0.1, aim: 0.50, hue: 253, cue: 0.77, phase: 4.1 },
 ];
 
 function paintGlow(ctx, x, y, rx, ry, hue, light, alpha) {
@@ -31,13 +30,21 @@ function paintGlow(ctx, x, y, rx, ry, hue, light, alpha) {
   ctx.restore();
 }
 
-/** Where the trio stands on the title stage. Kept in the lower band so
- *  they read around (not under) the title card, which sits top-center. */
+/** Logical units keep wire widths and cast proportions identical across
+ *  render presets. Portrait screens leave extra room for the controls. */
+export function titleView(width, height) {
+  const unit = Math.min(width / 1280, height / 720);
+  return { width: width / unit, height: height / unit };
+}
+
 export function trioLayout(w = 1280, h = 720) {
+  const portrait = w <= h;
+  const scale = portrait ? 1.45 : 1;
+  const floor = h * (portrait ? 0.68 : 0.804);
   return {
-    midasus: { x: w * 0.78, y: h * 0.70, scale: 3.1 },
-    midio:   { x: w * 0.50, y: h * 0.90, scale: 2.2 },
-    broshi:  { x: w * 0.22, y: h * 0.80, scale: 1.9 },
+    midasus: { x: w * 0.745, y: floor - 94 * scale, scale: 5.0 * scale },
+    midio:   { x: w * 0.5, y: floor - 5, scale: 1.72 * scale },
+    broshi:  { x: w * 0.266, y: floor, scale: 2.03 * scale },
   };
 }
 
@@ -48,9 +55,6 @@ export function buildBackdropLayout(seed = 1, w = 1280, h = 720) {
   for (let i = 0; i < STAR_COUNT; i++) {
     stars.push({
       x: rand() * w,
-      // Full stage: the trio is wireframe, so stars behind them still read
-      // as sky. A 0.72 cut left the lower third empty and the field looked
-      // like a cluster hovering in the middle of the title.
       y: rand() * h,
       r: 0.3 + rand() ** 3 * 1.1,
       phase: rand() * Math.PI * 2,
@@ -82,10 +86,8 @@ export class TitleBackdrop {
   constructor({ seed = 1, width = 1280, height = 720, tonic = null } = {}) {
     this.width = width;
     this.height = height;
-    this.layout = buildBackdropLayout(seed, width, height);
-    // One Spectrum: the trio glyphs key to the song's tonic like the
-    // in-game characters. Null tonic (no song yet) keeps the classic
-    // fixed hues -- the title screen is its own calm place.
+    this.seed = seed;
+    // Midio retains his identity hue as the other performers pick up the tonic.
     this.tonic = tonic;
     if (tonic != null) {
       const t = spectralTokens({ tonic, biome: null, anchorHue: 0 });
@@ -103,14 +105,29 @@ export class TitleBackdrop {
   }
 
   draw(ctx, tSec, { reducedFlash = false, minimalEffects = false } = {}) {
-    const { width: w, height: h } = this;
+    // Only the title canvas fills the viewport. Compensate its two CSS
+    // scales before drawing, so wide and portrait views both keep circles round.
+    const cw = ctx.canvas.clientWidth || this.width;
+    const ch = ctx.canvas.clientHeight || this.height;
+    if (this.cw !== cw || this.ch !== ch) {
+      this.cw = cw;
+      this.ch = ch;
+      this.view = titleView(cw, ch);
+      this.layout = buildBackdropLayout(this.seed, this.view.width, this.view.height);
+      this.trio = trioLayout(this.view.width, this.view.height);
+      this.moonY = this.view.width / this.view.height < 1.3 ? 0.064 : 0.239;
+    }
+    const { width: w, height: h } = this.view;
     const time = reducedFlash ? 0 : tSec;
     ctx.save();
-    if (!minimalEffects) this._drawAtmosphere(ctx, time);
-    if (!drawGalacticPlane(ctx, w, h, 1)) this._drawNebula(ctx, time);
+    ctx.scale(this.width / w, this.height / h);
+    this._drawAtmosphere(ctx, time);
+    if (!minimalEffects) this._drawNebula(ctx, time);
     this._drawStars(ctx, time);
-    drawRingSystem(ctx, w * 0.835, h * 0.265, Math.min(w * 0.042, h * 0.087), time);
-    if (!minimalEffects) this._drawStageFloor(ctx);
+    if (!minimalEffects) this._drawConstellations(ctx, time);
+    this._drawCrescent(ctx);
+    this._drawRidges(ctx, time, minimalEffects);
+    this._drawStageFloor(ctx);
     const lights = minimalEffects ? null : this._drawSearchlights(ctx, time, reducedFlash);
     this._drawTrio(ctx, time, lights);
     if (!minimalEffects) this._drawForeground(ctx, time);
@@ -118,30 +135,115 @@ export class TitleBackdrop {
   }
 
   _drawAtmosphere(ctx, time) {
-    const { width: w, height: h } = this;
+    const { width: w, height: h } = this.view;
     const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#060916');
-    sky.addColorStop(0.48, '#101426');
-    sky.addColorStop(1, '#0d2430');
+    sky.addColorStop(0, '#080822');
+    sky.addColorStop(0.29, '#211443');
+    sky.addColorStop(0.52, '#633380');
+    sky.addColorStop(0.68, '#ff92ca');
+    sky.addColorStop(1, '#090828');
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, h);
 
     const drift = Math.sin(time * 0.18) * w * 0.045;
-    paintGlow(ctx, w * 0.16 + drift, h * 0.37, w * 0.47, h * 0.72, 198, 37, 0.54);
-    paintGlow(ctx, w * 0.88 - drift, h * 0.52, w * 0.42, h * 0.58, 280, 47, 0.38);
-    paintGlow(ctx, w * 0.49, h * 0.66, w * 0.72, h * 0.13, 180, 68, 0.27);
+    paintGlow(ctx, w * 0.07 + drift, h * 0.47, w * 0.53, h * 0.47, 197, 53, 0.56);
+    paintGlow(ctx, w * 0.92 - drift, h * 0.43, w * 0.38, h * 0.53, 311, 57, 0.52);
+    paintGlow(ctx, w * 0.49, h * 0.58, w * 0.49, h * 0.15, 340, 69, 0.42);
+  }
+
+  _drawCrescent(ctx) {
+    const { width: w, height: h } = this.view;
+    const x = w * 0.844, y = h * this.moonY;
+    const radius = Math.min(w * 0.084, h * this.moonY * 0.53);
+    paintGlow(ctx, x, y, 2.3 * radius, 2.3 * radius, 313, 73, 0.55);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(-0.36);
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    const disk = ctx.createLinearGradient(0, -radius, 0, radius);
+    disk.addColorStop(0, '#49377c');
+    disk.addColorStop(1, '#d765bd');
+    ctx.fillStyle = disk;
+    ctx.fill();
+    ctx.strokeStyle = '#f9acff99';
+    ctx.stroke();
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = '#ffd0ed';
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.moveTo(radius * 0.75, -radius * 0.09);
+    ctx.arc(-radius * 0.33, -radius * 0.09, radius * 1.08, 0, Math.PI * 2);
+    ctx.fill('evenodd');
+    ctx.restore();
+    ctx.strokeStyle = '#ffd7ffa1';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, radius * 1.76, radius * 0.25, 0, -0.986, Math.PI + 0.986);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawRidges(ctx, time, minimal) {
+    const { width: w, height: h } = this.view;
+    const floor = this.trio.broshi.y;
+    const profile = [
+      [0.685, 0.105, '#ef9bd66b', '#873e9b', '#ffc7fb'],
+      [0.77, 0.115, '#7444a8', '#412573', '#ff90ee'],
+      [0.86, 0.091, '#382960', '#1e1746', '#b799ff'],
+      [0.95, 0.050, '#1d1b42', '#100f31', '#8792e7'],
+    ];
+    for (const [i, [level, height, top, bottom, rim]] of profile.entries()) {
+      const ridge = new Path2D();
+      for (let x = 0; x <= w + 10; x += 10) {
+        const u = x / w;
+        const a = 18 * u + time * 0.12 * (i + 1) + i * 3.7;
+        const wave = (Math.sin(a) + 0.4 * Math.sin(a * 1.8)) * 0.5;
+        const jag = i ? Math.sin(a * 4.1) * 0.18 + Math.sin(a * 10.9) * 0.09 : 0;
+        // The same shallow central valley leaves room for the file
+        // prompt on a phone without burying the cast in the title.
+        const depth = w <= h ? 0.73 : 1;
+        const y = floor * (level - height * (wave + jag + 0.85 * Math.cos(6.28 * u)) * depth + (1 - depth) * 0.22);
+        ridge.lineTo(x, y);
+      }
+      const body = ctx.createLinearGradient(0, floor * (level - height), 0, floor);
+      body.addColorStop(0, top);
+      body.addColorStop(1, bottom);
+      const land = new Path2D(ridge);
+      land.lineTo(w + 10, floor + 1);
+      land.lineTo(0, floor + 1);
+      ctx.fillStyle = body;
+      ctx.fill(land);
+      ctx.strokeStyle = rim;
+      ctx.lineWidth = i ? 1.2 : 2;
+      ctx.stroke(ridge);
+      if (!minimal && i === 0) {
+        ctx.save();
+        ctx.clip(land);
+        ctx.globalAlpha = 0.24;
+        ctx.lineWidth = 1;
+        for (let line = 0; line < 9; line++) {
+          ctx.translate(0, line + 4);
+          ctx.stroke(ridge);
+        }
+        ctx.restore();
+      }
+    }
   }
 
   _drawStageFloor(ctx) {
-    const { width: w, height: h } = this;
-    const floorY = h * 0.64;
+    const { width: w, height: h } = this.view;
+    const trio = this.trio;
+    const floorY = trio.broshi.y;
     const floor = ctx.createLinearGradient(0, floorY, 0, h);
-    floor.addColorStop(0, 'rgba(7,12,25,0)');
-    floor.addColorStop(0.42, 'rgba(7,12,25,0.48)');
-    floor.addColorStop(1, 'rgba(4,8,22,0.92)');
+    floor.addColorStop(0, '#402d73');
+    floor.addColorStop(0.35, '#18133f');
+    floor.addColorStop(1, '#07071d');
     ctx.fillStyle = floor;
     ctx.fillRect(0, floorY, w, h - floorY);
 
+    ctx.fillStyle = '#8df5ffb0';
+    ctx.fillRect(0, floorY, w, 1.8);
     // The lines fan out and separate as they approach the camera.
     const grid = ctx.createLinearGradient(0, floorY, 0, h);
     grid.addColorStop(0, 'rgba(121,182,232,0)');
@@ -161,9 +263,8 @@ export class TitleBackdrop {
     }
     ctx.stroke();
 
-    const trio = trioLayout(w, h);
-    for (const [position, hue] of [[trio.midasus, 37], [trio.broshi, 25], [trio.midio, MIDIO_IDENTITY_HUE]]) {
-      const y = position.y + h * 0.067;
+    for (const [position, hue] of [[trio.midasus, midasusSurfaceHue(0)], [trio.broshi, broshiSurfaceHue(0)], [trio.midio, MIDIO_IDENTITY_HUE]]) {
+      const y = floorY + 5;
       const radius = w * (0.024 + 0.054 * position.y / h);
       paintGlow(ctx, position.x, y, radius * 1.7, h * 0.030, hue, 67, 0.46);
       ctx.strokeStyle = `hsla(${hue},85%,76%,0.24)`;
@@ -174,13 +275,13 @@ export class TitleBackdrop {
   }
 
   _drawSearchlights(ctx, time, reducedFlash) {
-    const { width: w, height: h } = this;
+    const { width: w, height: h } = this.view;
     const lights = [];
     for (const lamp of SEARCHLIGHTS) {
       const x = w * lamp.x;
-      const y = h * lamp.y;
+      const y = h * (lamp.moon ? this.moonY : lamp.y);
       const endX = w * (lamp.aim + Math.sin(time * 0.42 + lamp.phase) * 0.13);
-      const endY = h * lamp.floor;
+      const endY = this.trio.broshi.y;
       const halfWidth = w * 0.105;
       const phase = (time / LIGHT_CUE_PERIOD + 1 - lamp.cue) % 1;
       const flare = reducedFlash ? 0 : Math.max(0, 1 - Math.abs(phase - 0.08) / 0.08) ** 2;
@@ -208,7 +309,7 @@ export class TitleBackdrop {
       ctx.fill();
       ctx.restore();
 
-      const radius = h * (0.011 + flare * 0.025);
+      const radius = 7 + flare * 14;
       paintGlow(ctx, x, y, radius * 4.5, radius, lamp.hue, 82, 0.66);
       paintGlow(ctx, x, y, radius, radius * 2.7, lamp.hue, 91, 0.82);
       lights.push({ x, y, hueDeg: lamp.hue, intensity: 0.48 + flare * 0.52, radius: h * 0.75 });
@@ -217,14 +318,14 @@ export class TitleBackdrop {
   }
 
   _drawForeground(ctx, time) {
-    const { width: w, height: h } = this;
+    const { width: w, height: h } = this.view;
     const drift = Math.sin(time * 0.24) * w * 0.14;
     paintGlow(ctx, w * 0.27 + drift, h * 0.91, w * 0.49, h * 0.07, 195, 50, 0.16);
     paintGlow(ctx, w * 0.82 - drift, h * 0.78, w * 0.29, h * 0.05, 257, 62, 0.19);
     for (const mote of this.layout.dust) {
       const x = w * ((1 + mote.x + time * (0.006 + mote.depth * 0.018)) % 1);
       const y = h * (mote.y + Math.sin(time * 0.38 + mote.phase) * (0.008 + mote.depth * 0.021));
-      const radius = h * (0.0008 + mote.depth * 0.0031);
+      const radius = 0.6 + mote.depth * 2.4;
       const alpha = (0.08 + mote.depth * 0.26) * (0.76 + 0.24 * Math.sin(time + mote.phase));
       ctx.fillStyle = `hsla(${mote.hue},80%,79%,${alpha})`;
       ctx.beginPath();
@@ -240,7 +341,25 @@ export class TitleBackdrop {
       g.addColorStop(0, `hsla(${n.hue.toFixed(0)},60%,55%,${n.alpha.toFixed(3)})`);
       g.addColorStop(1, 'hsla(0,0%,0%,0)');
       ctx.fillStyle = g;
-      ctx.fillRect(0, 0, this.width, this.height);
+      ctx.fillRect(0, 0, this.view.width, this.view.height);
+    }
+  }
+
+  _drawConstellations(ctx, time) {
+    const { width: w, height: h } = this.view;
+    const points = [[0, .15], [.06, .10], [.096, .17], [.17, .195], [.148, .077], [.06, .10]];
+    ctx.strokeStyle = 'rgba(165,215,255,0.34)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    for (const [x, y] of points) ctx.lineTo(x * w, h * y);
+    ctx.stroke();
+    for (const [x, y] of points.slice(1, -1)) {
+      const r = 2.5 + 0.6 * Math.sin(time + x * 20);
+      paintGlow(ctx, x * w, h * y, 6 * r, 6 * r, 200, 74, 0.68);
+      ctx.fillStyle = '#f7f5ff';
+      ctx.beginPath();
+      ctx.arc(x * w, h * y, r, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
@@ -248,11 +367,12 @@ export class TitleBackdrop {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (const s of this.layout.stars) {
+      if (s.y >= this.trio.broshi.y) continue;
       const tw = 0.5 + 0.5 * Math.sin(tSec * s.speed * 2 + s.phase);
-      const alpha = 0.19 + 0.33 * tw;
+      const alpha = 0.31 + 0.49 * tw;
       ctx.fillStyle = `hsla(${s.hue.toFixed(0)},34%,${(78 + 14 * tw).toFixed(0)}%,${alpha.toFixed(3)})`;
       ctx.beginPath();
-      ctx.arc(s.x, s.y, s.r * (0.7 + 0.5 * tw), 0, Math.PI * 2);
+      ctx.arc(s.x, s.y, (0.22 + s.r) * (0.7 + 0.5 * tw), 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -261,43 +381,52 @@ export class TitleBackdrop {
   _drawTrio(ctx, tSec, lights) {
     // The trio drift slowly and breathe -- the same "always slightly alive"
     // pulse the characters carry in-game, so the title reads as a stage
-    // they're already standing on, not a poster. Under One Spectrum the
-    // glyphs' hues all shift by the title's key shift as one body.
-    //
-    // They stand in the lower band (see trioLayout): the title card used
-    // to cover the old center-stage placement completely, so the living
-    // glyphs were drawn and then immediately hidden by an opaque panel.
+    // they're already standing on.
     const breathe = (phase) => 1 + 0.03 * Math.sin(tSec * 1.6 + phase);
     const driftY = (phase) => Math.sin(tSec * 0.4 + phase) * 6;
     const rot = (h) => (((h + this._titleShift) % 360) + 360) % 360;
-    const layout = trioLayout(this.width, this.height);
+    const layout = this.trio;
+    const stroke = this.view.width <= this.view.height
+      ? { widthBase: 3.2, widthGlow: 2.9 } : {};
+    const outline = { color: 'rgba(10,7,31,0.72)', widthAdd: 1.5 };
 
-    // Midasus: the hexagram, stage-right.
+    // Midasus and her three orbiters.
     const midasusHue = midasusSurfaceHue(rot(spectralHue(0)));
     const mx = layout.midasus.x, my = layout.midasus.y + driftY(0);
     const mScale = layout.midasus.scale * breathe(0);
-    drawGlowHalo(ctx, mx, my, 30 * mScale, 30 * mScale, midasusHue, 0.5, { sat: 58, light: 78 });
+    paintGlow(ctx, mx, my, 18 * mScale, 18 * mScale, midasusHue, 72, 0.42);
     drawMeshPart(ctx, MIDASUS_MESH, this._midasusRest, {
       tx: mx, ty: my, rot: tSec * 0.1, scaleX: mScale, scaleY: mScale,
-    }, midasusHue, { satBase: 58, lightBase: 70, outline: true, lights });
+    }, midasusHue, { satBase: 58, lightBase: 70, ...stroke, outline, lights });
+
+    for (let i = 0; i < 3; i++) {
+      const a = tSec * 0.87 + i * Math.PI * 2 / 3;
+      const x = mx + 13 * mScale * Math.cos(a);
+      const y = my + 6 * mScale * Math.sin(a) + (x - mx) * 0.34;
+      paintGlow(ctx, x, y, 12, 12, midasusHue, 80, 0.8);
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff7ed';
+      ctx.fill();
+    }
 
     // Midio: the crystal-obelisk, center-front of the stage.
     const midioHue = MIDIO_IDENTITY_HUE;
     const jx = layout.midio.x, jy = layout.midio.y + driftY(1.3);
     const jScale = layout.midio.scale * breathe(1.3);
-    drawGlowHalo(ctx, jx, jy, 26 * jScale, 30 * jScale, midioHue, 0.45, { sat: 60, light: 76 });
+    paintGlow(ctx, jx, jy - 30 * jScale, 38 * jScale, 50 * jScale, midioHue, 70, 0.56);
     drawMeshPart(ctx, MIDIO_MESH, this._midioRest, {
       tx: jx, ty: jy, rot: Math.sin(tSec * 0.3) * 0.06, scaleX: jScale, scaleY: jScale,
-    }, midioHue, { satBase: 60, lightBase: 68, outline: true });
+    }, midioHue, { satBase: 60, lightBase: 68, ...stroke, outline });
 
     // Broshi: the comet star, stage-left, raked forward.
     const broshiHue = broshiSurfaceHue(rot(spectralHue(2)));
-    const bx = layout.broshi.x, by = layout.broshi.y + driftY(2.1);
+    const bx = layout.broshi.x, by = layout.broshi.y - 3;
     const bScale = layout.broshi.scale * breathe(2.1);
     const group = { tx: bx, ty: by, rot: 0.12, scaleX: bScale, scaleY: bScale };
-    drawGlowHalo(ctx, bx, by, 30 * bScale, 24 * bScale, broshiHue, 0.4, { sat: 34, light: 78 });
-    drawMeshPart(ctx, BROSHI_BODY, this._broshiBodyRest, group, broshiHue, { satBase: 40, lightBase: 66, outline: true, lights });
-    drawMeshPart(ctx, BROSHI_HEAD, this._broshiHeadRest, group, broshiHue, { satBase: 40, lightBase: 66, outline: true, lights });
+    paintGlow(ctx, bx, by - 15 * bScale, 44 * bScale, 27 * bScale, broshiHue, 72, 0.5);
+    drawMeshPart(ctx, BROSHI_BODY, this._broshiBodyRest, group, broshiHue, { satBase: 40, lightBase: 66, ...stroke, outline, lights });
+    drawMeshPart(ctx, BROSHI_HEAD, this._broshiHeadRest, group, broshiHue, { satBase: 40, lightBase: 66, ...stroke, outline, lights });
     drawMeshPart(ctx, BROSHI_EYE, this._broshiEyeRest, group, broshiHue, { satBase: 30, lightBase: 15, alpha: 0.9 });
     drawMeshPart(ctx, BROSHI_TAIL, this._broshiTailRest, group, broshiHue - 10, { satBase: 24, lightBase: 48, widthBase: 1.2 });
   }
