@@ -247,11 +247,11 @@ export class PerfGovernor {
    *  chosen stage preset. At high perf pressure the backing store shrinks,
    *  CSS-upscaled to fill the viewport — the single biggest win because every
    *  fill/composite/blit scales quadratically with pixel count.
-   *  The scale stays 1.0 for presets at or below 1080p (already cheap). */
+   *  Use a height ceiling on each rung. Small presets keep their native
+   *  pixel grid, while 720p and 1080p can now shed raster work too. */
   resolutionScale(presetH) {
-    if (presetH <= 1080) return 1;
-    if (this.level >= 5) return 0.5;
-    if (this.level >= 3) return 0.667;
-    return 1;
+    if (this._retro || !Number.isFinite(presetH) || presetH <= 0) return 1;
+    const ceiling = [Infinity, Infinity, 1080, 900, 720, 630, 540][this.level];
+    return Math.min(1, ceiling / presetH);
   }
 }

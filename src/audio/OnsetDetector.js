@@ -244,7 +244,25 @@ export function detectRhythmOnsets(normBands, rawBands, rate, onsetThreshold = 1
     let sum = 0;
     const e = new Array(rawBands.length);
     for (let b = 0; b < rawBands.length; b++) { e[b] = rawBands[b][i]; sum += e[b]; }
-    const lowShare = sum > 0 ? (e[0] + e[1]) / sum : 0;
+    // A sustained bass note can dominate the mix for a whole bar. Don't
+    // promote every hi-hat over it to a kick. Compare the low end with its
+    // two preceding hops, allowing one hop for the low-pass attack to
+    // arrive after the click. Keep the timestamp on the click itself.
+    const before = Math.max(0, i - 2);
+    const after = Math.min(i + 1, rawBands[0].length - 1);
+    const low = e[0] + e[1];
+    const peak = Math.max(low, rawBands[0][after] + rawBands[1][after]);
+    const rise = peak - 0.5 * (rawBands[0][before] + rawBands[1][before] +
+      rawBands[0][i - 1] + rawBands[1][i - 1]);
+    const lowShare = peak / Math.max(1e-9, sum - low + peak);
+    let otherRise = 0;
+    for (let b = 2; b < e.length; b++) {
+      otherRise += Math.max(0, e[b] - 0.5 * (rawBands[b][before] + rawBands[b][i - 1]));
+    }
+    // Require ~2.5 dB of attack. A low transient can still cut through
+    // sustained chords when it accounts for >60% of the new energy.
+    const lowAttack = rise >= 0.25 * peak &&
+      (lowShare > 0.45 || (lowShare > 0.15 && rise > 1.5 * otherRise));
     const highShare = sum > 0 ? (e[5] + e[6]) / sum : 0;
     let type, pitch, kick = false;
     // The player's own templates win where they've earned it. `score` returns
@@ -260,7 +278,7 @@ export function detectRhythmOnsets(normBands, rawBands, rate, onsetThreshold = 1
     if (learned && Math.abs(margin) > PROFILE_DECIDE_MARGIN) {
       if (margin > 0) { type = 'KICK'; pitch = 36; kick = true; }
       else { type = 'HAT'; pitch = 42; }
-    } else if (lowShare > 0.45) { type = 'KICK'; pitch = 36; kick = true; }
+    } else if (lowAttack) { type = 'KICK'; pitch = 36; kick = true; }
     else if (highShare > 0.40) { type = 'HAT'; pitch = 42; }
     else { type = 'SNARE'; pitch = 38; }
     const trueLoudness = refGlobalSum > 1e-9 ? clamp(sum / refGlobalSum, 0, 1) : 0;
@@ -414,33 +432,47 @@ export function estimateTempo(O, rate, kickFrames) {
   // A local period keeps tempo changes farther into the song from smearing
   // the opening phase. Skip past a silent or unmetered intro if needed.
   const curve = estimateTempoCurve(O, rate, tauFinal);
+  // Retain each reliable window's *phase* as well as its period. Integrating
+  // even a good period estimate can walk half a beat away from a steady
+  // recording over six minutes. A phase measurement is most accurate at
+  // its window midpoint and lets the bar clock lock back to real attacks.
+  for (let i = 0; i < curve.length; i++) {
+    const seg = curve[i];
+    if (seg.confidence < 0.25) continue;
+    const end = curve[i + 1]?.startFrame ?? n;
+    if (end - seg.startFrame < 8 * seg.tau) continue;
+    seg.phaseFrame = strongestBeatPhase(O, kickFrames, seg.tau, seg.startFrame, end);
+    seg.centerFrame = (seg.startFrame + end) / 2;
+  }
   const phaseIndex = Math.max(0, curve.findIndex((seg) => seg.confidence >= 0.25));
   const phaseStart = curve[phaseIndex].startFrame;
   const phaseEnd = curve[phaseIndex + 1]?.startFrame ?? n;
   const phaseTau = curve[phaseIndex].confidence >= 0.25 ? curve[phaseIndex].tau : tauFinal;
-  const phiStar = strongestBeatPhase(O, kickFrames, phaseTau, phaseStart, phaseEnd);
+  const phiStar = curve[phaseIndex].phaseFrame ?? strongestBeatPhase(O, kickFrames, phaseTau, phaseStart, phaseEnd);
 
   // Downbeat: for a candidate beats/bar count, pick which beat-phase holds
   // the most kick energy PER PHASE ON AVERAGE (not summed) -- summed would
   // systematically favor whichever candidate happens to sample fewer, larger
   // groups over the same span, which has nothing to do with where the actual
   // downbeat falls.
-  const firstBeat = Math.max(0, Math.ceil((phaseStart - phiStar) / phaseTau));
-  const lastBeat = Math.max(firstBeat, Math.ceil((phaseEnd - phiStar) / phaseTau));
-  const kickByBeat = new Float32Array(lastBeat - firstBeat);
+  // Use the full recording's pulse train. A shuffle or a three-accent
+  // figure in the opening window alone can otherwise turn a 4/4 song
+  // into a waltz. A grid of one beat per entry has no meter assumption.
+  const pulses = buildDriftAwareBarGrid(phiStar * 1000 / rate, n * 1000 / rate, 1, rate, curve, tauFinal);
+  const kickByBeat = new Float32Array(pulses.length);
   const tolerance = Math.max(1, Math.min(phaseTau * 0.15, 0.045 * rate));
+  let pulse = 0;
   for (const kf of kickFrames) {
-    if (kf < phaseStart || kf >= phaseEnd) continue;
-    const offset = (kf - phiStar) / phaseTau;
-    const beat = Math.round(offset);
-    if (beat >= firstBeat && beat < lastBeat && Math.abs(offset - beat) * phaseTau <= tolerance) {
-      kickByBeat[beat - firstBeat] = Math.max(kickByBeat[beat - firstBeat], O[kf]);
+    const ms = kf * 1000 / rate;
+    while (pulse + 1 < pulses.length && ms > (pulses[pulse].ms + pulses[pulse + 1].ms) / 2) pulse++;
+    if (pulses.length && Math.abs(ms - pulses[pulse].ms) <= tolerance * 1000 / rate) {
+      kickByBeat[pulse] = Math.max(kickByBeat[pulse], O[kf]);
     }
   }
   const pickDownbeat = (beatsPerBar) => {
     const sums = new Float64Array(beatsPerBar), counts = new Uint32Array(beatsPerBar);
-    for (let beat = firstBeat; beat < lastBeat; beat++) {
-      sums[beat % beatsPerBar] += kickByBeat[beat - firstBeat];
+    for (let beat = 0; beat < kickByBeat.length; beat++) {
+      sums[beat % beatsPerBar] += kickByBeat[beat];
       counts[beat % beatsPerBar]++;
     }
     let mStar = 0, mScore = -Infinity;
@@ -554,6 +586,35 @@ export function buildDriftAwareBarGrid(firstBarMs, durationMs, beatsPerBar, rate
     const tau = seg && seg.confidence >= confidenceFloor ? seg.tau : globalTau;
     t += ((tau / rate) * 1000) * beatsPerBar;
     bar++;
+  }
+  // Compare each measured pulse to the nearest predicted bar, unwrapping
+  // around the last correction to keep the downbeat count intact. Reject
+  // isolated offbeat locks and distribute corrections across whole windows
+  // rather than making one exceptionally short or long bar at every seam.
+  const anchors = [{ ms: firstBarMs, offset: 0 }];
+  let index = 0;
+  for (const seg of curve) {
+    if (!Number.isFinite(seg.phaseFrame) || seg.confidence < confidenceFloor) continue;
+    const centerMs = seg.centerFrame * 1000 / rate;
+    while (index + 1 < barGrid.length && (barGrid[index].ms + barGrid[index + 1].ms) / 2 < centerMs) index++;
+    const ms = barGrid[index]?.ms;
+    const prev = anchors.at(-1);
+    const period = seg.tau * 1000 / rate;
+    if (!(ms - prev.ms >= 2 * period)) continue;
+    const delta = seg.phaseFrame * 1000 / rate - (ms + prev.offset);
+    const phaseError = delta - Math.round(delta / period) * period;
+    if (Math.abs(phaseError) > 0.32 * period) continue;
+    anchors.push({ ms, offset: prev.offset + phaseError });
+  }
+  if (anchors.length > 1) {
+    let next = 1;
+    for (const bar of barGrid) {
+      while (next < anchors.length - 1 && bar.ms > anchors[next].ms) next++;
+      const a = anchors[next - 1], b = anchors[next];
+      const u = Math.min(1, (bar.ms - a.ms) / (b.ms - a.ms));
+      bar.ms += a.offset + (b.offset - a.offset) * u;
+    }
+    while (barGrid.at(-1)?.ms >= durationMs) barGrid.pop();
   }
   return barGrid;
 }

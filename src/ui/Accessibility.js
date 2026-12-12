@@ -32,7 +32,13 @@ export function setReducedFlash(v) {
 // skipped -- for songs that have no lyrics, or when the player just doesn't
 // want the search. Same storage-guarded pattern as reduced-flash above.
 export function getLyricsDisabled() {
-  try { return localStorage.getItem(NO_LYRICS_KEY) === '1'; } catch { return false; }
+  // Double-clicked portable builds start offline. The user can still
+  // explicitly enable lyric grounding for this origin.
+  const offline = globalThis.location?.protocol === 'file:';
+  try {
+    const stored = localStorage.getItem(NO_LYRICS_KEY);
+    return stored == null ? offline : stored === '1';
+  } catch { return offline; }
 }
 
 export function setLyricsDisabled(v) {

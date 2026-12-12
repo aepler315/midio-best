@@ -4,74 +4,33 @@
 // 1-D fractal value noise weathers the skyline and fills the bed. Cached
 // to an offscreen canvas so each biome pays the cost only once.
 //
-// The three alpine depths share a Teton-inspired fault block. The far crown
-// breaks into skewed granite shoulders, glacial cols and wooded foothills.
-import { ValueNoise1D } from '../utils/noise.js';
+// profile 'alpine' (far peaks L2/L3): Denali / Rainier / Shasta massif —
+// broad-shouldered summits joined by high saddles, couloirs, ridged
+// high-frequency crags.
+// profile 'rolling' (nearer hills L4/L5): softer fbm foothills.
+//
+// shadeMode 'rendered' bakes soft vertical CGI shading (DKC3 lineage):
+// dark foot, mid body, lit crest, faint ridge specular -- once, free forever.
+import { ValueNoise1D, ridged } from '../utils/noise.js';
 import {
   lerp, mulberry32, clamp01, clamp,
 } from '../utils/math.js';
-import { hexLerp } from '../utils/color.js';
 import { shiftLightness } from '../render/VisualStyle.js';
 import {
   composeAlpinePeaks, seedPeaks, layerWeathering, spineAt, phraseAt,
 } from './RidgePortrait.js';
 import {
-  flankness01, apronMass, massingEnvelope, crenellation, couloirCarve, regionalDip, flankQs,
+  summitMass, plateauMass, flankness01, apronMass, massingEnvelope, crenellation, couloirCarve, regionalDip, flankQs,
   shapeDials, flankness,
 } from './RidgeShape.js';
 import { cityHeightField, bakeWindowStrip } from './city/CitySilhouette.js';
+import { pickFormation, varyFormation, spaceByIsolation, plateauProfile } from './ColoradoPlateau.js';
 
 function makeCanvas(width, height) {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(width, height);
   const c = document.createElement('canvas');
   c.width = width; c.height = height;
   return c;
-}
-
-// Streaks follow the fall line down each rock face. Bake at reduced scale:
-// terrain keeps the same surface through every frame of the song. The
-// short, periodic noise tables join cleanly at both ends of the strip.
-function drawGranite(ctx, ridgeYs, step, width, height, seed, layerKey) {
-  if (ridgeYs.length < 2 || typeof ctx.createImageData !== 'function') return;
-  const texture = makeCanvas(Math.max(1, Math.ceil(width / 3)), Math.max(1, Math.ceil(height / 3)));
-  const paint = texture.getContext('2d');
-  const pixels = paint.createImageData(texture.width, texture.height);
-  const blocks = new ValueNoise1D(seed ^ 0x4dd, 44);
-  const joints = new ValueNoise1D(seed ^ 0x8a3, 132);
-  const mineral = new ValueNoise1D(seed ^ 0x713, 206);
-  const end = ridgeYs.length - 1;
-  for (let col = 0; col < texture.width; col++) {
-    const x = (col + 0.5) * width / texture.width;
-    const i = Math.min(end - 1, Math.floor(x / step));
-    const crest = lerp(ridgeYs[i], ridgeYs[i + 1], clamp01(x / step - i));
-    const span = Math.min(end, 9);
-    const slope = (ridgeYs[(i + span) % end] - ridgeYs[(i - span + end) % end]) / (2 * span * step);
-    const run = 0.34 + clamp(slope, -1.1, 1.1) * 0.78;
-    for (let row = Math.max(0, Math.floor(crest * texture.height / height)); row < texture.height; row++) {
-      const depth = (row + 0.5) * height / texture.height - crest;
-      const fade = clamp01(1 - depth / (height * 0.55));
-      if (depth < 0) continue;
-      if (fade <= 0) break;
-      const u = (x - depth * run) / width;
-      const joint = joints.sample(u * joints.size + depth * 0.004);
-      const face = blocks.sample(u * blocks.size + 0.25 * joint);
-      const grain = mineral.sample(u * mineral.size + depth * 0.027);
-      const glint = Math.max(0, 1 - Math.abs(joint + grain * 0.18) * 4);
-      const frost = layerKey !== 'L4' ? glint * clamp01(1 - crest / (height * 0.51)) : 0;
-      const light = clamp(face * 1.25 + joint * 0.26 - slope * 0.37 + frost * 0.49, -1, 1);
-      const bright = light > 0;
-      const k = (row * texture.width + col) * 4;
-      pixels.data[k] = bright ? 217 : 15;
-      pixels.data[k + 1] = bright ? 222 : 27;
-      pixels.data[k + 2] = bright ? 222 : 39;
-      pixels.data[k + 3] = fade * Math.abs(light) * (bright ? 24 : 56);
-    }
-  }
-  paint.putImageData(pixels, 0, 0);
-  ctx.save();
-  ctx.clip();
-  ctx.drawImage(texture, 0, 0, width, height);
-  ctx.restore();
 }
 
 /**
@@ -101,33 +60,38 @@ function drawGranite(ctx, ridgeYs, step, width, height, seed, layerKey) {
  */
 export const ALPINE_CHARACTERS = {
   massif: {
-    peakMin: 3, peakSpan: 2, wBase: 151, wSpan: 157,
+    peakMin: 3, peakSpan: 2, wBase: 116, wSpan: 130,
     shoulder: 0.62, spire: 3.0, spireMix: 0.20, asym: 0.42,
     apronSpread: 2.6, apronGain: 0.38, apronCap: 0.50,
     notch: 0.09, teeth: 0.05, bed: 0.10,
   },
   range: {
-    peakMin: 4, peakSpan: 3, wBase: 113, wSpan: 102,
+    peakMin: 5, peakSpan: 3, wBase: 74, wSpan: 86,
     shoulder: 0.70, spire: 2.7, spireMix: 0.24, asym: 0.38,
     apronSpread: 2.3, apronGain: 0.40, apronCap: 0.52,
     notch: 0.14, teeth: 0.09, bed: 0.16,
   },
   crags: {
-    peakMin: 5, peakSpan: 4, wBase: 86, wSpan: 81,
+    peakMin: 8, peakSpan: 5, wBase: 48, wSpan: 58,
     shoulder: 0.66, spire: 2.0, spireMix: 0.18, asym: 0.34,
     apronSpread: 2.6, apronGain: 0.46, apronCap: 0.52,
     notch: 0.17, teeth: 0.12, bed: 0.22,
   },
-  // Songs with short bright accents pack more crests together; slower
-  // material spreads its high divides across a much broader footprint.
+  // spires/plateau exist so ShapeGrammar.pickCharacterScheme (a song's own
+  // spike/organic bias) has genuinely different landforms to reach for, not
+  // just the depth-ordered massif/range/crags triple every world used to
+  // get regardless of song. spires: many, narrow, sharply pinched, minimal
+  // apron -- isolated needles reading as their OWN landform, not a busier
+  // crags. plateau: a handful of very broad, fully domed, heavily-joined
+  // summits -- a high tableland, not a bigger massif.
   spires: {
-    peakMin: 6, peakSpan: 4, wBase: 67, wSpan: 62,
+    peakMin: 10, peakSpan: 6, wBase: 34, wSpan: 40,
     shoulder: 0.85, spire: 3.6, spireMix: 0.34, asym: 0.30,
     apronSpread: 1.9, apronGain: 0.28, apronCap: 0.40,
     notch: 0.20, teeth: 0.16, bed: 0.26,
   },
   plateau: {
-    peakMin: 2, peakSpan: 2, wBase: 190, wSpan: 180,
+    peakMin: 2, peakSpan: 2, wBase: 150, wSpan: 170,
     shoulder: 0.45, spire: 2.2, spireMix: 0.08, asym: 0.48,
     apronSpread: 3.2, apronGain: 0.50, apronCap: 0.62,
     notch: 0.05, teeth: 0.02, bed: 0.06,
@@ -167,37 +131,6 @@ function applyTerrainMods(cfg, mods) {
 const SUMMIT_CEIL = 0.97;
 const BASE_CEIL = 0.50;
 
-// Each side descends from a weathered crown to a saddle, crosses a
-// buttress, then fans out in talus. In a scarp the saddle cuts deep. On
-// the dip slope it sometimes rises again into a connected secondary summit.
-function glacialFlank(rand, width, scarp, principal, sharpness, layerKey) {
-  const foothill = layerKey === 'L4';
-  const reach = Math.max(12, width * (scarp ? 0.72 + rand() * 0.22 : 1.10 + rand() * 0.46));
-  const crown = (0.10 + rand() * 0.12 + (foothill ? 0.08 : 0)) * (1 - 0.35 * sharpness);
-  const saddle = scarp ? 0.32 + rand() * 0.23 : 0.55 + rand() * 0.19;
-  const shoulder = !scarp && (principal || rand() < 0.46)
-    ? Math.min(0.93, saddle + 0.06 + rand() * 0.15)
-    : saddle * (0.65 + rand() * 0.29);
-  return {
-    reach,
-    x: [0, crown, 0.34 + rand() * 0.07, 0.50 + rand() * 0.15, 0.80 + rand() * 0.09, 1],
-    y: [1, 0.88 + rand() * 0.075, saddle, shoulder, 0.07 + rand() * 0.15, 0],
-  };
-}
-
-function glacialFlankHeight(flank, distance) {
-  const d = distance / flank.reach;
-  if (d >= 1) return 0;
-  const { x, y } = flank;
-  let i = 0;
-  while (d > x[i + 1]) i++;
-  const t = (d - x[i]) / (x[i + 1] - x[i]);
-  // Mostly smooth into the terraces, with a little angular cut left in
-  // the granite. Bounded interpolation keeps even narrow cols unclipped.
-  const curved = t * t * (3 - 2 * t);
-  return lerp(y[i], y[i + 1], curved * 0.72 + t * 0.28);
-}
-
 export function alpineHeightField(noise, n, step, seed, width, character = 'massif', portrait = null, layerKey = 'L2', terrainMods = null) {
   const cfg = applyTerrainMods(ALPINE_CHARACTERS[character] || ALPINE_CHARACTERS.massif, terrainMods);
   const rand = mulberry32((seed ^ 0xa1b1) >>> 0 || 1);
@@ -216,27 +149,90 @@ export function alpineHeightField(noise, n, step, seed, width, character = 'mass
     : seedPeaks(cfg, seed, width);
   if (!peaks.length) peaks = seedPeaks(cfg, seed, width);
 
-  // The song chooses the summit positions. Each range shares a prevailing
-  // scarp direction, while individual shoulders record different amounts of
-  // glacial erosion. Only the principal summit gets a reliably high neighbour.
-  const dials = shapeDials(cfg, weather.litho);
-  const dip = regionalDip(rand);
-  const sharpness = flankness01(flankQs(cfg, weather.litho, weather.profileMix));
-  const king = peaks.find((peak) => peak.king);
-  for (const peak of peaks) {
-    const scarpLeft = (rand() < 0.20 ? -dip : dip) > 0;
-    const widthMul = layerKey === 'L4' ? 1.65 : layerKey === 'L3' ? 1.20 : 1.38;
-    peak.left = glacialFlank(rand, peak.wL * widthMul, scarpLeft, peak.king, sharpness, layerKey);
-    peak.right = glacialFlank(rand, peak.wR * widthMul, !scarpLeft, peak.king, sharpness, layerKey);
-    if (king && !peak.king) {
-      // A high group stands above lower outlying divides. This makes a
-      // range read across many bars, even in a song with equal-energy hits.
-      const arc = (peak.x - king.x) * Math.PI / width;
-      peak.h *= 0.72 + 0.28 * Math.cos(arc) ** 2;
+  // Secondary shoulders / subpeaks (Rainier-style multi-summit) — lower,
+  // never wide enough to fill the saddle into a mesa. Fewer of them when
+  // the portrait already supplied a busy skyline, so L4 doesn't become a
+  // hairball of fill on top of fill.
+  const lithoCrest = weather.litho?.crest ?? 0;
+  const shoulderChance = portrait
+    ? clamp01(0.20 + lithoCrest * 0.40 - (peaks.length >= 6 ? 0.12 : 0))
+    : 0.5;
+  const shoulders = [];
+  for (const p of peaks) {
+    if (rand() < shoulderChance) {
+      const sw = p.w * (0.28 + rand() * 0.2);
+      const sLean = 1 + (rand() * 2 - 1) * cfg.asym;
+      shoulders.push({
+        x: p.x + (rand() < 0.5 ? -1 : 1) * (p.w * (0.32 + rand() * 0.2)),
+        h: p.h * (0.38 + rand() * 0.22),
+        w: sw, wL: sw * sLean, wR: sw / sLean,
+      });
     }
   }
+  const allPeaks = peaks.concat(shoulders);
   const spineAmp = (weather.spineAmp ?? 0) * 0.12;
   const apronCap = weather.apronCap ?? cfg.apronCap;
+
+  // A range is a CREST that runs the whole tile, with summits raising it --
+  // not a set of separate cones standing on a plain. See RidgeShape.js for
+  // the full diagnosis; the short version is that the old field fell to a
+  // bare noise floor wherever no summit landed, which left a long dead-flat
+  // stretch in every (tiling, endlessly scrolling) strip and made saddles
+  // collapse so neighbours never read as one range.
+  const dials = shapeDials(cfg, weather.litho);
+  const dip = regionalDip(rand);
+  // Which summits buck the regional steep-side. A few, not none and not
+  // half: all-same reads stamped, half-and-half reads random.
+  for (const p of allPeaks) p.flip = rand() < 0.22;
+  const flankQEarly = flankQs(cfg, weather.litho, weather.profileMix ?? 0);
+  // L3 keeps the ORIGINAL alpine flank (RidgeShape.summitMass/flankQs) rather
+  // than joining every other layer on the Colorado Plateau vocabulary below:
+  // every layer's summits had been drawn as buttes/mesas/hoodoos regardless
+  // of `character` (massif/range/crags/...), so nothing in the stack ever
+  // produced an actual jagged, glaciated horn -- the one shape a butte
+  // vocabulary was explicitly built to NOT approximate (see
+  // ColoradoPlateau.js's own header). Singling out the middle ridge gives the
+  // stack a genuine North Cascades / Bitterroot layer -- concave, pinched
+  // "horn" flanks (FLANK_Q_STEEP) on one side and a long convex dip slope on
+  // the other, the same asymmetric-cirque shape language Matterhorn/Teton
+  // read as -- instead of every ridge reading as the same desert rock at a
+  // different depth.
+  const alpineFlank = layerKey === 'L3';
+  // Southern-Utah shape language (ColoradoPlateau.js). Every summit is a
+  // FORMATION -- flat caprock, near-vertical cliff bands, benches, a talus
+  // apron -- rather than an alpine flank, because the rock here is flat-lying
+  // sedimentary layers of alternating hardness and erosion works on them
+  // layer by layer. Assigned once per summit so a formation keeps its
+  // identity, and driven by the section's own lithology where it can be.
+  // Skipped for L3 (see alpineFlank above) -- those summits stay real alpine
+  // flanks and never get a plateau formation to fall back on.
+  if (!alpineFlank) {
+    for (const p of allPeaks) {
+      // Varied per summit, not just per section: two formations built from
+      // one parameter set are the same rock twice, and a ridge of them reads
+      // as a repeated stamp however good the individual shape is.
+      p.form = varyFormation(pickFormation(rand, {
+        crest: weather.litho?.crest ?? 0.5,
+        foot: weather.litho?.foot ?? 0.5,
+        tilt: weather.profileMix ?? 0,
+        // The song's spike-vs-organic DNA still reaches the shape -- it now
+        // chooses the FORMATION rather than bending a flank exponent, which
+        // is the only place it can land once summits are formations. flankQ
+        // is still computed above and still drives the detail passes.
+        spiky: flankness01(flankQEarly),
+      }), rand);
+    }
+  }
+  // Spacing is a property of the LANDFORM, not a constant. Monuments open
+  // real floor around themselves; hoodoos and goblins crowd. Done after the
+  // forms are assigned, because that is the first moment the information
+  // exists -- composition upstream only knows which summits the song asked
+  // for, not what they turned out to be.
+  spaceByIsolation(allPeaks, width);
+  const spinePhase = rand() * 10;
+  // Flank curvature from the character's own shoulder/spire/spireMix --
+  // this is the path a song's spike-vs-organic DNA takes into the shape.
+  const flankQ = flankQs(cfg, weather.litho, weather.profileMix ?? 0);
   const apronSpread = dials.apronSpread;
 
   // Pass 1: the summit field alone -- every named summit's own mass, plus
@@ -253,9 +249,9 @@ export function alpineHeightField(noise, n, step, seed, width, character = 'mass
     const x = i * step;
     let summit = 0;
     let apronSum = 0;
-    for (const p of peaks) {
+    for (const p of allPeaks) {
       const dx = wrapDx(x - p.x);
-      const m = p.h * glacialFlankHeight(dx < 0 ? p.left : p.right, Math.abs(dx));
+      const m = alpineFlank ? summitMass(dx, p, dip, flankQ) : plateauMass(dx, p, dip);
       // Max, not sum: summits must stay separate landforms rather than
       // adding into one dome.
       if (m > summit) summit = m;
@@ -316,8 +312,8 @@ export function alpineHeightField(noise, n, step, seed, width, character = 'mass
     const next = structure[i < n - 1 ? i + 1 : 0];
     const slope = (next - prev) / (2 * Math.max(1, step));
 
-    h -= couloirCarve(noise, x, relief, flankness(slope), dials.couloir * 0.52);
-    h += crenellation(noise, x, relief, dials.crenel * 0.66);
+    h -= couloirCarve(noise, x, relief, flankness(slope), dials.couloir);
+    h += crenellation(noise, x, relief, dials.crenel);
 
     heights[i] = clamp01(h);
   }
@@ -355,7 +351,7 @@ export function generateSilhouette({
   seed, width = 2048, height = 320, octaves = 2, baseline = 0.55, amplitude = 0.30, color, step = 4,
   edgeLight = null, // optional neon ridge-line stroke (CYBER's edgeLight hook)
   shadeMode = 'classic', // 'classic' flat fill | 'rendered' soft CGI volume
-  profile = 'rolling', // 'rolling' | 'alpine' | 'city'
+  profile = 'rolling', // 'rolling' | 'alpine' (Denali / Rainier / Shasta massifs)
   character = 'massif', // alpine only -- see ALPINE_CHARACTERS
   // Song-anchored outline (RidgePortrait). Null keeps the seeded fallback
   // so tests and anything without energy curves still get a range. layerKey
@@ -394,6 +390,7 @@ export function generateSilhouette({
   // silhouette body blurs under them, which reads as a soft, backlit edge
   // rather than a mismatch.
   softenScale = 1,
+  geometryOnly = false,
 }) {
   const noise = new ValueNoise1D(seed, 256);
   const n = Math.floor(width / step) + 1;
@@ -426,9 +423,9 @@ export function generateSilhouette({
     if (ridgeYs[i] < minY) minY = ridgeYs[i];
   }
 
-  // Peaks that compute above the strip top (y < 0) are clipped by
+  // CRITICAL: peaks that compute above the strip top (y < 0) are clipped by
   // the canvas into flat mesas. Rescale the vertical throw so the tallest
-  // summit keeps headroom — the crown and shoulders retain their shape.
+  // summit keeps headroom — shape stays pointy, nothing shears off.
   const HEADROOM = profile === 'alpine' ? 14 : profile === 'city' ? 10 : 6;
   if (minY < HEADROOM) {
     const span = footY - minY;
@@ -453,6 +450,11 @@ export function generateSilhouette({
     ? (footY - minY) / (height * hMax)
     : amp;
 
+  // The live geometric stack traces the moving contour once per frame.
+  // No offscreen canvases or bitmap slices are needed for these layers.
+  const ridge = { heights, step, baseline, amplitude: ampFitted, height, profile };
+  if (geometryOnly) return { width, height, ridge };
+
   // Softened bakes draw at a reduced physical size; everything below still
   // addresses coordinates in full logical width/height, so a plain
   // ctx.scale() is enough to redirect the identical drawing calls onto the
@@ -468,14 +470,6 @@ export function generateSilhouette({
   for (let i = 0; i < n; i++) ctx.lineTo(i * step, ridgeYs[i]);
   ctx.lineTo(width, height);
   ctx.closePath();
-
-  // Granite catches blue skylight on the distant divide and grades into
-  // pine and scree in the foreground. Blend at bake time so the range keeps
-  // some of its song colour and every dance column keeps a uniform fill.
-  if (profile === 'alpine') {
-    const rock = { L2: '#657789', L3: '#414e5e', L4: '#303d40' }[layerKey] || '#46545c';
-    color = hexLerp(color, rock, 0.62);
-  }
 
   if (shadeMode === 'rendered') {
     // Flat mid-tone fill -- NOT a baked vertical gradient. This bitmap gets
@@ -498,7 +492,6 @@ export function generateSilhouette({
     // per-row color variation at all, so there is nothing left to seam.
     ctx.fillStyle = shiftLightness(color, -0.02); // same "mid" tone as before
     ctx.fill();
-    if (profile === 'alpine') drawGranite(ctx, ridgeYs, step, width, height, seed, layerKey);
 
     // Soft specular catch-light along the skyline — very low alpha, no hard
     // hairline (stacked strokes read as glitchy neon outlines through gaps).
@@ -521,7 +514,7 @@ export function generateSilhouette({
     ctx.fill();
   }
 
-  if (edgeLight && profile !== 'alpine') {
+  if (edgeLight) {
     // Two-pass glow along the ridge: a wide faint stroke under a thin
     // bright one -- baked once, free forever.
     for (const [lw, alpha] of [[4, 0.30], [1.5, 0.85]]) {
@@ -553,7 +546,7 @@ export function generateSilhouette({
   // throw so ridgeYAt matches what was painted (no clipped-mesa ghost).
   // Full precision regardless of softenScale -- see the softenScale doc
   // above for why the vector data and the baked pixels are independent.
-  canvas.ridge = { heights, step, baseline, amplitude: ampFitted, height, profile };
+  canvas.ridge = ridge;
   if (profile === 'city') {
     canvas.windows = bakeWindowStrip(ridgeYs, {
       width, height, step, seed, color: '#f2d090',

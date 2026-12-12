@@ -24,7 +24,7 @@ import {
   DEFAULT_STAGE_PRESET, resolveStagePreset, stageDims, isRetroPreset, isPalettePreset,
 } from './render/StagePresets.js';
 import { quantizeCanvas } from './render/PaletteQuantize.js';
-import { preloadTetonRange } from './render/TetonRange.js';
+import { hashSeed } from './utils/math.js';
 import { emaFps, resolveFpsHudVisible } from './render/FpsMeter.js';
 import { LoadingShow } from './ui/LoadingShow.js';
 import { TitleBackdrop } from './ui/TitleBackdrop.js';
@@ -384,8 +384,9 @@ function fitCanvas() {
   if (perfGovernor) perfGovernor.canvasWidth = w;
 }
 
+let urlSeed = null;
 function readPinnedSeed() {
-  return parseSeed(seedInputEl?.value);
+  return parseSeed(seedInputEl?.value) ?? urlSeed;
 }
 
 function setSeedInput(seed) {
@@ -403,8 +404,8 @@ function randomizeSeed() {
 {
   try {
     const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
-    const qSeed = parseSeed(params.get('seed'));
-    if (qSeed != null) setSeedInput(qSeed);
+    urlSeed = parseSeed(params.get('seed'));
+    if (urlSeed != null) setSeedInput(urlSeed);
   } catch { /* ignore */ }
   if (stageResEl) {
     // Storage first, and only then whatever the markup defaults to -- see
@@ -564,8 +565,9 @@ function toggleTrackList() {
  *  voices, and resets the UI panels a fresh song should start without. Safe
  *  to call before the very first song too (everything it touches already
  *  tolerates being idle). */
-function stopTimeline() {
+function stopTimeline({ preservePause = false } = {}) {
   running = false;
+  recalibration.stop();
   // conductor is a single instance shared across every song (see its
   // construction above); Simulation and its subsystems subscribe to it at
   // construction and never unsubscribe on their own. Without this, a replay
@@ -577,7 +579,7 @@ function stopTimeline() {
   // currentTime is the master clock every song's timing derives from
   // (see AudioEngine.js header), and a still-suspended context would
   // freeze the NEXT song before it even starts.
-  if (paused) {
+  if (paused && !preservePause) {
     paused = false;
     audioEngine?.ctx?.resume();
     updatePauseButtonUI();
@@ -652,7 +654,7 @@ function offerWorldsThenStart(data, audioBuffer) {
       analysis: data.analysis,
       structure: data.structure,
     });
-    // Midio Best keeps the Teton landscape while each song supplies its own palette and effects.
+    // Custom songs share the geometric stage, with a recording-specific palette and effects.
     const { world, proof } = buildCustomWorld(features, data, { baseId: DEFAULT_WORLD_ID });
     setCustomWorld(world);
     console.log('[custom world] %s (base: %s) score: %d proof:', world.kind, world.baseId, proof.score, proof);
@@ -678,8 +680,11 @@ function confirmWorld(id) {
   startTimeline(pending.data, pending.audioBuffer);
 }
 
-function startTimeline(timelineData, audioBuffer, seedOverride) {
-  stopTimeline();
+function startTimeline(timelineData, audioBuffer, seedOverride, startMs = 0, seeking = false) {
+  const priorPerf = seeking ? perfGovernor : null;
+  const selectedSection = seeking ? renderer?.composer?.selectedSection : null;
+  const labels = seeking ? sim?.showSectionLabels : null;
+  stopTimeline({ preservePause: seeking });
   fitCanvas();
   // Guard a degenerate declared duration (<=0): without it, FractureEngine's
   // idle -> about-to-freeze transition never fires and the song never
@@ -689,7 +694,7 @@ function startTimeline(timelineData, audioBuffer, seedOverride) {
   // A fresh governor per song: it starts already pinned when 8-bit is the
   // chosen preset, rather than spending the first song at full quality
   // until something calls fitCanvas() again.
-  perfGovernor = new PerfGovernor({
+  perfGovernor = priorPerf ?? new PerfGovernor({
     startLevel: perfStartLevel,
     retro: isRetroPreset(readStagePreset()),
     retroPalette: isPalettePreset(readStagePreset()),
@@ -718,7 +723,7 @@ function startTimeline(timelineData, audioBuffer, seedOverride) {
       // The one piece of state that outlives the song: what previous
       // sessions learned about how this player hears a beat.
       groove,
-      songSeed: pinned,
+      songSeed: pinned ?? timelineData.recordingSeed,
       conductorCues: timelineData.conductor || null,
       worldId: timelineData.worldId || lastWorldId || DEFAULT_WORLD_ID,
     });
@@ -737,11 +742,16 @@ function startTimeline(timelineData, audioBuffer, seedOverride) {
   perfGovernor.beginWarmup(performance.now());
   sim.setReducedFlash(reducedFlash);
   sim.setVisualStyle(visualStyle);
-  // Prime one sim step so BiomeManager/update dials (haze, calm, etc.) are
-  // initialized before the first paint — a zero-dt first rAF used to draw
-  // with undefined multipliers and throw on rgba(...,NaN).
-  try { sim.step(STEP_MS, STEP_MS); simTime = STEP_MS; } catch (err) {
-    console.warn('[sim prime]', err);
+  // As in Midio-5 #257, seeking constructs a fresh scene. Settle the
+  // springs and note envelopes using the exact same clock as playback
+  // before starting the buffer. Never bill world construction to the song.
+  const steps = Math.min(Math.floor(startMs / STEP_MS), 144);
+  simTime = startMs - steps * STEP_MS;
+  if (simTime > 0) sim.seek(simTime);
+  if (!steps) sim.step(STEP_MS, startMs);
+  for (let i = 0; i < steps; i++) {
+    simTime = startMs - (steps - i - 1) * STEP_MS;
+    sim.step(STEP_MS, simTime);
   }
   // Exposed for DebugOverlay only -- resolved song identity has no other
   // consumer in the sim itself (SectionFusion already folded the lyric
@@ -764,11 +774,16 @@ function startTimeline(timelineData, audioBuffer, seedOverride) {
   acc = 0;
   lastRafMs = null;
   document.activeElement?.blur?.();
-  audioEngine.playBuffer(audioBuffer);
+  if (labels != null) sim.showSectionLabels = labels;
+  if (seeking) {
+    renderer.draw(sim, 1); // constructs the new timeline strip
+    if (selectedSection != null && renderer.composer) renderer.composer.selectedSection = selectedSection;
+  }
+  audioEngine.playBuffer(audioBuffer, startMs / 1000);
   lastTimelineData = timelineData;
   lastAudioBuffer = audioBuffer;
-  simTime = 0;
-  lastNowMs = audioEngine.nowMs;
+  simTime = startMs;
+  lastNowMs = startMs;
   running = true;
   stopTitleBackdrop();
 
@@ -1078,7 +1093,6 @@ async function loadAudioFiles(files) {
     showAudioLoadError('Could not start audio: ' + (err?.message || err));
     return;
   }
-  preloadTetonRange();
   const decoded = [];
   for (const file of files) {
     if (myGen !== loadGen) return;
@@ -1183,18 +1197,24 @@ async function loadAudioFiles(files) {
     // re-analysis later. Lyrics are deliberately NOT in the bundle -- they
     // are fetched per play and the preference can change between plays.
     if (cacheKey && fingerprint && !data.fromBundle) {
-      const mixAnalysis = data;
-      Promise.resolve()
-        .then(() => putBundle(cacheKey, packBundle(mixAnalysis, {
-          fingerprint, name: files[0].name || '', identity: lyricIdentity,
-        })))
-        .catch((err) => console.warn('[analysis] could not cache bundle', err));
+      try {
+        const bundle = packBundle(data, { fingerprint, name: files[0].name || '', identity: lyricIdentity });
+        // A saved analysis uses compact note and band precision. Play the
+        // same values on first listen so thresholds cannot move on replay.
+        data = unpackBundle(bundle) ?? data;
+        putBundle(cacheKey, bundle).catch(err => console.warn('[analysis] could not cache bundle', err));
+      } catch (err) {
+        console.warn('[analysis] could not serialize the recording', err);
+      }
     }
     if (isStemDrop) data = castAudioStems(data, decoded);
     data.lyricIdentity = lyricIdentity;
     data.lyricSections = lyricSections;
     data.syncedLyrics = syncedLyrics;
     data.songprint = songprint;
+    // The PCM identity is the same on fresh analysis and a cache hit. Timing
+    // alone can be identical for different mixes, especially with steady drums.
+    data.recordingSeed = cacheKey ? hashSeed(cacheKey) : null;
     if (auditionHeadingEl) auditionHeadingEl.textContent = 'PULLING THE RECORDING APART';
     auditionPanelEl?.classList.add('hidden');
     lyricsRowEl?.classList.add('hidden');
@@ -1331,7 +1351,12 @@ function frame(tRaf) {
   let deltaMs = nowMs - lastNowMs;
   lastNowMs = nowMs;
   if (deltaMs < 0) deltaMs = 0;
-  if (deltaMs > 250) deltaMs = 250; // clamp huge gaps (tab backgrounded, breakpoint, etc.)
+  // A suspended tab must not leave the cast permanently behind the mix.
+  // Limit catch-up work but keep the accumulated clock aligned to Web Audio.
+  if (deltaMs > 250) {
+    simTime += deltaMs - 250;
+    deltaMs = 250;
+  }
 
   acc += deltaMs;
 
@@ -1363,7 +1388,9 @@ function frame(tRaf) {
     rafHandle = requestAnimationFrame(frame);
     return;
   }
-  lastDrawMs = tRaf;
+  // Carry the fractional period on 75/144/165 Hz displays. Resetting to
+  // the actual draw instant rounds the cap down to a divisor of refresh.
+  lastDrawMs = drawElapsed >= 2 * fpsCapMs ? tRaf : lastDrawMs + fpsCapMs;
 
   const alpha = acc / STEP_MS;
   try {
@@ -1396,21 +1423,8 @@ function frame(tRaf) {
     }
   }
 
-  // Last impact notes → freeze/shatter: fade music out so the glass break
-  // lands in silence (not over a long empty pad after the real ending).
-  if (sim.fracture?.justEnteredFinale && !sim.fracture.audioSilenced) {
-    sim.fracture.audioSilenced = true;
-    audioEngine?.fadeToSilence?.(0.32);
-  }
-
-  // Authored cuts: the drop and the apotheosis duck the mix for a beat,
-  // the sound half of the same snap the camera/color already get (CutDirector).
-  if (sim.cut?.dropJustCut) audioEngine?.duck?.();
-  if (sim.cut?.apotheosisJustCut) audioEngine?.duck?.(0.6, 0.04, 0.3);
-  // Disaster cuts get the same sound-half treatment as the authored ones
-  // above -- a quake strike and a tsunami wall's arrival both duck the mix.
-  if (sim.disasters?.justStruck && sim.disasters.struckKind === 'quake') audioEngine?.duck?.(0.7, 0.08, 0.4);
-  if (sim.biomes?.tsunamiJustArrived) audioEngine?.duck?.(0.5, 0.05, 0.35);
+  // The stage follows the recording. Visual cuts and the inferred last
+  // accent must never duck the original audio or cut off its tail.
 
   // Tap recalibration: drive the count while an (opt-in, 'C'-key-triggered)
   // pass is running. Never blocks the frame, pauses audio, or swallows input.
@@ -1432,16 +1446,7 @@ function frame(tRaf) {
   visionLoop.maybeSample(tRaf, simTime);
   debugOverlay.render();
 
-  // Fallback completion: FractureEngine finishes after musical last impact +
-  // shatter, not after silence-padded duration. Guard still uses declared
-  // duration so a stuck freeze never hangs forever.
-  const durationMs = conductor.durationMs || 0;
-  const musicalEnd = sim.fracture?.finale?.musicalEndMs ?? durationMs;
-  if (durationMs > 0 && nowMs > Math.max(durationMs, musicalEnd) + 2500 && !sim.fracture.isDone) {
-    onSongComplete();
-    return;
-  }
-  if (sim.fracture.isDone) {
+  if (lastAudioBuffer && nowMs >= lastAudioBuffer.duration * 1000) {
     onSongComplete();
     return;
   }
@@ -1581,26 +1586,9 @@ canvas.addEventListener('pointermove', (e) => {
 
 /** Jump audio clock + conductor + sim time to `ms` (mountain seekbar). */
 function seekSong(ms) {
-  if (!running || !sim || !audioEngine) return;
-  const dur = Math.max(1, sim.conductor?.durationMs || audioEngine.nowMs + 1);
-  const t = Math.max(0, Math.min(ms, dur - 1));
-  audioEngine.seekToMs(t);
-  if (sim.conductor?.seekTo) sim.conductor.seekTo(t);
-  // The conductor track's own cursor has to move with the playhead, or a
-  // backward scrub would replay the music with every cue behind the new
-  // position already spent (see CueDirector.seekTo).
-  sim.cues?.seekTo(t);
-  sim.weather.seekTo();
-  sim.biomes?.stageAtmosphere.reset();
-  simTime = t;
-  lastNowMs = t;
-  acc = 0;
-  if (sim.timeMs != null) sim.timeMs = t;
-  // A milestone glyph belongs to the moment that earned it. Scrubbing away
-  // leaves it stranded (a backward seek puts the clock before its own start),
-  // so drop it and anything queued behind it rather than letting either
-  // surface at the wrong point in the song.
-  renderer?.epicycles?.reset();
+  if (!running || !sim || !audioEngine || !lastTimelineData || !lastAudioBuffer || !Number.isFinite(ms)) return;
+  const t = Math.max(0, Math.min(ms, lastAudioBuffer.duration * 1000 - 1));
+  startTimeline(lastTimelineData, lastAudioBuffer, sim.songSeed, t, true);
 }
 
 /** The player's own sense of "where's the beat" (BeatAnchor.js): stamped on
@@ -1702,6 +1690,7 @@ const INERT_KEYS = new Set([
 
 window.addEventListener('keydown', (e) => {
   if (running) wakeHud();
+  if (e.target?.matches?.('input, textarea, select, [contenteditable=true]')) return;
   if (e.key === 'Escape') {
     if (filmstripModalEl && !filmstripModalEl.classList.contains('hidden')) closeFilmstripModal();
     // Close section detail overlay on the seekbar.
@@ -1733,8 +1722,6 @@ window.addEventListener('keydown', (e) => {
   // an anonymous timestamp could never carry.
   if (e.key === 'f' || e.key === 'F') { beatTap(ROLE_LOW); return; }
   if (e.key === 'j' || e.key === 'J') { beatTap(ROLE_HIGH); return; }
-  // Fonts moved off F to free the left hand for calibration.
-  if (e.key === 'g' || e.key === 'G') { openFontModal('list'); return; }
   if (e.key === 'r' || e.key === 'R') { toggleReducedFlash(); return; }
 
   if (e.key === 'p' || e.key === 'P') {

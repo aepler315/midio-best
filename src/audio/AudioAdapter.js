@@ -158,7 +158,10 @@ export async function audioToTimeline(audioBuffer, { onProgress = null, userStem
 
   let worker = null;
   if (typeof Worker === 'function' && (!groove || typeof groove.toJSON === 'function')) {
-    try { worker = new Worker(new URL('./timeline-worker.js', import.meta.url), { type: 'module' }); }
+    try { worker = new Worker(
+      typeof __TIMELINE_WORKER__ !== 'undefined' ? __TIMELINE_WORKER__ : new URL('./timeline-worker.js', import.meta.url),
+      { type: 'module' },
+    ); }
     catch { /* Module workers can be blocked by the host. */ }
   }
   const data = worker

@@ -101,20 +101,25 @@ test('alpine massif has a few distinct high summits (not a flat plateau)', () =>
   assert.ok(peaks >= 2 && peaks <= 40, `expected several summits, got ${peaks}`);
 });
 
-test('high granite crowns have shoulders across each depth of the range', () => {
+test('caprock summits are broader than horns for the same seeds and terrain character', () => {
   const step = 2, width = 2048;
-  for (const [character, layer] of [['massif', 'L2'], ['range', 'L3'], ['crags', 'L4']]) {
-    for (const seed of [9, 31, 245, 718, 900, 2026]) {
-      const h = alpineHeightField(new ValueNoise1D(seed), width / step, step, seed, width, character, null, layer);
+  function breadth(layer) {
+    let sum = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const h = alpineHeightField(new ValueNoise1D(seed), width / step, step, seed, width, 'massif', null, layer);
       const high = Math.max(...h);
       const summit = h.indexOf(high);
       let left = summit, right = summit;
-      while (left > 0 && h[left - 1] >= high * 0.9) left--;
-      while (right < h.length - 1 && h[right + 1] >= high * 0.9) right++;
-      const breadth = (right - left + 1) * step;
-      assert.ok(breadth >= 44 && breadth <= 265, `${layer} seed ${seed}: crown spans ${breadth}px`);
+      while (left > 0 && h[left - 1] >= high * 0.97) left--;
+      while (right < h.length - 1 && h[right + 1] >= high * 0.97) right++;
+      sum += (right - left + 1) * step;
     }
+    return sum / 40;
   }
+  const horn = breadth('L3');
+  assert.ok(horn > 4);
+  assert.ok(breadth('L2') > 1.5 * horn);
+  assert.ok(breadth('L4') > 1.5 * horn);
 });
 
 test('bake keeps the ridge below the strip top, and flat tops are caprock not clipping', async () => {

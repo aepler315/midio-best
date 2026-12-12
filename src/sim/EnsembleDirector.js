@@ -62,7 +62,7 @@ const ANCHOR_MIN_CONFIDENCE = 0.05; // below this the anchor is treated as absen
 // build-up they visibly swell together as one body when the vibe locks
 // them in phase, and in a visible traveling wave when it doesn't, instead
 // of three characters each pulsing to their own private clock.
-const SWELL_GAIN = 0.38;
+const SWELL_GAIN = 0.13;
 
 // Two overlapping actions per part. Columns are entrance beat, duration
 // in beats, travel in stage pixels, lift in pixels, bank in degrees, squash.
@@ -222,7 +222,7 @@ export class EnsembleDirector {
     // discCue after both -- so a cue raised this frame survives to be seen
     // exactly once.
     this.discCue = false;
-    this._t += dtSec;
+    this._t = nowMs / 1000;
     this._buildUp = clamp01(buildUp);
     this._updateTumble(nowMs);
     const anchorConf = anchor ? clamp01(anchor.confidence) : 0;
@@ -284,47 +284,22 @@ export class EnsembleDirector {
     const spreadTarget = lerp(230, 620, clamp01(0.7 * (1 - this.rSmooth) + 0.5 * sadness));
     this.spread += (1 - Math.exp(-dtSec / SPREAD_TAU)) * (spreadTarget - this.spread);
 
-    // The formation's centroid roams the stage on a slow ellipse + curl drift.
+    // #106 frames the trio in the leading half, leaving real running room.
+    // Keep both runners on their side of the lane until a scored vault.
     const flow = curl2(this._t * 0.05, 1.7, this._t * 0.03);
-    const cx = this.w * (0.34 + 0.16 * Math.sin(this._t * CENTROID_SPEED * TWO_PI + this._phi) + 0.05 * clamp(flow.x, -1, 1));
-    const formAng = this._t * 0.021 * TWO_PI * 0.3;
-
-    // Role bias: Broshi RUNS POINT ahead of Midio, Midasus high-right, Midio
-    // near center — equilateral alone let them collapse into one pile.
-    //
-    // Broshi was -0.42 (hanging back-left) and now leads by the same margin.
-    // A companion who trails is a companion you watch over your shoulder;
-    // one who runs ahead is pulling you along, which is the read wanted here
-    // -- and it also puts him in open frame rather than pinned to the left
-    // edge the camera is always driving away from.
-    const roleBias = [
-      { x: 0.05, y: 0 },
-      { x: 0.42, y: 0.04 },
-      { x: 0.52, y: -0.34 }, // pushed further from Midio (was 0.38/-0.28) -- they overlapped too much
-    ];
-
-    // Per-character anchors on a slowly rotating triangle + role bias.
-    for (let i = 0; i < 3; i++) {
-      const ang = formAng + (i * TWO_PI) / 3;
-      const wob = curl2(this._t * 0.04 + i * 9.1, i * 3.7, this._t * 0.026);
-      this.anchors[i].x = cx
-        + Math.cos(ang) * this.spread * 0.55
-        + roleBias[i].x * this.spread
-        + clamp(wob.x, -1, 1) * 40;
-      this.anchors[i].y = roleBias[i].y * this.spread + clamp(wob.y, -1, 1) * 30;
-    }
-    // Stage-safety clamps per character role.
-    this.anchors[0].x = clamp(this.anchors[0].x, this.w * 0.14, this.w * 0.58); // Midio: gameplay window
-    this.anchors[1].x = clamp(this.anchors[1].x, this.w * 0.18, this.w * 0.88); // Broshi: runs point, so his window is ahead of Midio's
-    this.anchors[2].x = clamp(this.anchors[2].x, this.w * 0.34, this.w * 0.92); // Midasus: sky-right (floor raised from 0.22 -- kept her out of Midio's gameplay window)
-    // Midasus: sky-high but never off the top edge -- a wide formation
-    // spread could otherwise push her y negative (above the stage entirely).
-    this.anchors[2].y = clamp(this.h * 0.28 - this.spread * 0.12 + this.anchors[2].y * 2, this.h * 0.05, this.h * 0.7);
+    const roam = this._t * CENTROID_SPEED * TWO_PI + this._phi;
+    const drift = clamp(flow.x, -1, 1);
+    const spread = clamp01((this.spread - 230) / 390);
+    const base = this.w * (0.209 + 0.032 * Math.sin(roam) + 0.009 * drift);
+    this.anchors[0].x = base;
+    this.anchors[1].x = base + this.w * (0.195 + 0.039 * spread + 0.023 * Math.cos(roam * 1.6));
+    this.anchors[2].x = base + this.w * (0.271 + 0.053 * spread + 0.078 * Math.sin(roam * 0.73));
+    this.anchors[2].y = this.h * (0.35 + 0.08 * Math.sin(roam * 1.37) - 0.045 * spread);
   }
 
   /** The score takes up the opening two bars of each musical phrase. Look
    * up actual bar boundaries so a tempo change carries the dancers with it. */
-  phraseMoves(heardMs, phrases, beatMs, strength = 1) {
+  phraseMoves(heardMs, phrases, beatMs, strength = 1, score = {}) {
     const { barIdx, phraseIdx, barInPhrase, phraseLenBars } = phrases.infoAt(heardMs);
     let beat;
     if (barIdx >= 0) {
@@ -335,8 +310,9 @@ export class EnsembleDirector {
       const fraction = heardMs / phrases.fallbackPhraseMs - phraseIdx;
       beat = fraction * phraseLenBars * 4;
     }
-    const index = (this._scoreOffset + this._scoreDirection * (phraseIdx % SCORES.length) + SCORES.length) % SCORES.length;
-    const gain = clamp01(strength) * Math.min(...this.weights);
+    const variation = score.reprise || 0;
+    const index = (this._scoreOffset + variation + this._scoreDirection * (phraseIdx % SCORES.length) + SCORES.length) % SCORES.length;
+    const gain = clamp01(strength) * Math.min(...this.weights) * (1 + 0.10 * Math.min(variation, 3));
     for (let role = 0; role < this.parts.length; role++) {
       const part = this.parts[role];
       part.travel = part.lift = part.bank = part.squash = 0;
@@ -349,6 +325,19 @@ export class EnsembleDirector {
         part.bank += amount * bank;
         part.squash += amount * squash;
       }
+    }
+    // Midasus opens the triangle before the vault. On shared accents the
+    // runners leave the ground at different times but arrive together.
+    if (score.reach > 0) {
+      const [lead, runner, sky] = this.parts;
+      const rise = score.climax;
+      const spread = score.reach * strength;
+      lead.bank += 10 * rise * strength;
+      runner.lift += 72 * rise ** 2 * strength;
+      runner.squash -= 0.1 * rise * strength;
+      sky.travel += (score.exchange != null ? 123 : 65) * spread;
+      sky.lift += 84 * rise * strength;
+      sky.bank += 23 * spread * (variation % 2 ? -1 : 1);
     }
   }
 

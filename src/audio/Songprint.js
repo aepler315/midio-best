@@ -6,7 +6,10 @@ import { mixToMono } from './AudioAdapter.js';
  */
 export async function analyzeSongprint(audioBuffer, { signal } = {}) {
   signal?.throwIfAborted();
-  const worker = new Worker(new URL('./songprint/worker.js', import.meta.url), { type: 'module' });
+  const worker = new Worker(
+      typeof __SONGPRINT_WORKER__ !== 'undefined' ? __SONGPRINT_WORKER__ : new URL('./songprint/worker.js', import.meta.url),
+      { type: 'module' },
+    );
 
   return new Promise((resolve, reject) => {
     const cleanup = () => {

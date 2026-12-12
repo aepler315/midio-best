@@ -94,6 +94,10 @@ export class MidioPerformer {
     // displaces MIDIO_BODY's rim through this field.
     this.modal = new ModalRing({ modes: 4, baseHz: 8, decaySec: 0.55, seed: (seed ^ 0x9e37) >>> 0 });
 
+    this.leadStrength = 0;
+    this.leadPitch = 0;
+    this._leadAt = -Infinity;
+    this._leadVelocity = 0;
     this.beatFlash = 0; // additive mesh ignition on every kick -- closed-form kickEnv, see update()
     this._kickTMs = -Infinity; // the latest AUDIBLE kick's onset (ChoreoClock anchoring)
     // Kicks not yet heard: on high-latency outputs (Bluetooth) a new kick
@@ -118,6 +122,17 @@ export class MidioPerformer {
     if (!Number.isFinite(tMs)) return;
     this._kickPending.push(tMs);
     if (this._kickPending.length > 8) this._kickPending.shift(); // update() drains constantly; this is a stall guard
+  }
+
+  // Already dispatched on the heard clock. A chord is one physical
+  // gesture, led by the strongest simultaneous attack.
+  onLead(evt) {
+    const velocity = clamp(evt.vel ?? 0.7, 0, 1);
+    if (evt.tMs - this._leadAt < 42 && velocity <= this._leadVelocity) return;
+    this._leadAt = evt.tMs;
+    this._leadVelocity = velocity;
+    this.leadPitch = clamp(((evt.pitch ?? 66) - 66) / 22, -1, 1);
+    this.modal.excite(velocity * 1.5);
   }
 
   captureGoldAfterimage(midio, nowMs) {
@@ -156,6 +171,9 @@ export class MidioPerformer {
   }
 
   update(nowMs, dtSec, midio, jump, comboSystem, calmLevel = 0, ensemble = null, holdState = null) {
+    const vNow = visualNow(nowMs, this.visualLagMs);
+    const age = vNow - this._leadAt;
+    this.leadStrength = age < 0 ? 0 : this._leadVelocity * Math.exp(-age / 184);
     this.modal.update(dtSec);
     const justLaunched = jump.airborne && jump.jumpStartMs !== this._lastJumpStartMs;
     if (jump.airborne) this._lastJumpStartMs = jump.jumpStartMs;
@@ -190,7 +208,7 @@ export class MidioPerformer {
     let flipFactor = 1;
     let trickScaleX = 1;
     if (this.trick && jump.airborne) {
-      const u = clamp((nowMs - this.trick.jumpStartMs) / this.trick.D, 0, 1);
+      const u = clamp((vNow - this.trick.jumpStartMs) / this.trick.D, 0, 1);
       const progress = smoothstep(TRICK_HANG_START, TRICK_HANG_END, u);
       switch (this.trick.type) {
         case 'spin':
@@ -200,10 +218,12 @@ export class MidioPerformer {
           this.spinDeg = 720 * progress;
           break;
         case 'backflip':
-          flipFactor = Math.cos(progress * Math.PI); // the 2D flip illusion
+          flipFactor = 1 - 0.22 * Math.sin(progress * Math.PI);
+          this.spinDeg = -360 * progress;
           break;
         case 'doubleflip': // two full flips, upright again before descent
-          flipFactor = Math.cos(progress * 2 * Math.PI);
+          flipFactor = 1 - 0.28 * Math.sin(progress * 2 * Math.PI) ** 2;
+          this.spinDeg = -720 * progress;
           break;
         case 'corkscrew': // a spin that drills: rotation + a width pinch
           this.spinDeg = 360 * progress;
@@ -298,7 +318,6 @@ export class MidioPerformer {
     // Closed-form beat flash (ChoreoClock): the mountains' kickEnv anchored
     // on the kick's true onset, evaluated on the heard clock -- exact shape
     // at any step rate, peak aligned with the audible hit.
-    const vNow = visualNow(nowMs, this.visualLagMs);
     // Promote each queued kick to the anchor at its own heard moment, so a
     // kick is never orphaned by a newer one that hasn't reached the ear yet.
     while (this._kickPending.length && this._kickPending[0] <= vNow) this._kickTMs = this._kickPending.shift();
@@ -314,7 +333,7 @@ export class MidioPerformer {
 
     if (jump.airborne && nowMs - this._lastCaptureMs >= AFTERIMAGE_INTERVAL_MS) {
       this._lastCaptureMs = nowMs;
-      this.afterimages.push({ y: midio.renderY, scaleX: midio.scaleX, scaleY: midio.scaleY, rot: midio.leanDeg });
+      this.afterimages.push({ bornMs: nowMs, y: midio.renderY, scaleX: midio.scaleX, scaleY: midio.scaleY, rot: midio.leanDeg });
       if (this.afterimages.length > AFTERIMAGE_COUNT) this.afterimages.shift();
     }
     if (!jump.airborne && this.afterimages.length) this.afterimages.length = 0;

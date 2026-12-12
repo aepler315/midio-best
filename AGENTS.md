@@ -11,7 +11,7 @@
 
 - Use the existing conductor timeline and heard audio clock for musical events, anticipation, and envelopes. Keep scene construction deterministic for the same recording and seed. Verify stateful changes on seek and song replacement as well as on first playback. `src/audio/Songprint.js` and `src/audio/songprint/` supply recording features used by terrain and weather.
 - The normal upload flow uses The Range as the terrain base. Each song gets a generated palette and effects. `src/world/Worlds.js` registers the world implementations. Changes to a single terrain path belong in that world's drawing code. Shared effects belong in the common compositor or their existing effects modules.
-- In The Range, `BiomeManager` places the sky and weather, then draws the photographic Teton terrain through `TetonRange.js`. Keep the moon opaque over deep-sky elements, the rim aligned behind the actual massif, and lake reflections inside the shoreline clip. Use the same resolved celestial position for light and reflections. `AlpineSkyLight.js` follows sustained musical energy. `StageAtmosphere.js` handles kick-led beams and basin mist.
+- In The Range, `BiomeManager` composes a geometric stage with `GeometricRange.js`, the celestial ridge and the existing weather systems. Keep the moon opaque over deep-sky elements. Use the same projected celestial anchor for Midasus clearance, shadows and follow spots. Keep the runway clear and the four parallax profiles distinct. The static build excludes the photographic terrain and synthesis fixtures.
 - Leave Midio, Broshi, and Midasus readable against the scenery. Use the protected identity, hazard, and reward colors in `src/render/ColorLaw.js`. Keep the HUD above post-processing. Preserve canvas transforms, clipping, and incoming alpha with local state restoration, including on particle passes that already carry transition or weather suppression.
 - For bright or rapid effects, reuse the reduced-flash helpers in `src/ui/Accessibility.js` and preserve the low-motion variant. Gate costly optional work through `PerfGovernor` and check 8-bit output. Preserve the existing foreground, sky, and ground coordinate spaces when the camera pulls back.
 
@@ -24,9 +24,10 @@ npm ci
 npm ci --prefix polygon
 npm test
 npm run build
+npm run build:portable
 ```
 
-Root `npm test` discovers the Polygon TypeScript tests, so install both dependency trees before calling the full suite verified. Use `node --test test/<area>.test.js` for focused checks. If a visual change affects both the background and playback, relevant examples include `test/tetonRange.test.js`, `test/songprintWeather.test.js`, `test/particleField.test.js`, and `test/renderer.test.js`.
+Root `npm test` discovers the Polygon TypeScript tests, so install both dependency trees before calling the full suite verified. Use `node --test test/<area>.test.js` for focused checks. If a visual change affects both the background and playback, relevant examples include `test/geometricRange.test.js`, `test/songprintWeather.test.js`, `test/particleField.test.js`, and `test/renderer.test.js`.
 
 Serve the root app with `npm run dev` at `http://localhost:8080`. For a visual change, load a recording through **Browse files** or drag and drop. `node tools/gen-test-wav.mjs ../midio-smoke.wav 120 20` generates a fixture. Inspect representative quiet and loud sections, reduced-flash mode, and the 8-bit preset. If setup permits, compare the same song and timestamps before and after. Report browser errors, test failures, or coverage gaps with the result.
 

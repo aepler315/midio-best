@@ -17,7 +17,8 @@
 import { BABY_STAR_MESH } from '../render/meshes.js';
 import { computeRestLengths, drawMeshPart, drawGlowHalo } from '../render/MeshDrawer.js';
 import { ObjectPool } from '../utils/ObjectPool.js';
-import { clamp, mulberry32 } from '../utils/math.js';
+import { capFlashAlpha, flashCompositeOp } from '../ui/Accessibility.js';
+import { mulberry32 } from '../utils/math.js';
 
 export const BABY_COUNT = 3;
 export const NEST_RADIUS = 22;
@@ -34,11 +35,13 @@ const KP = 55, KD = 9;
 export class BabyStars {
   constructor(seed = 99) {
     this.rand = mulberry32(seed);
+    this._dustRand = mulberry32(seed ^ 0x4558504c);
+    this._orbitRadius = NEST_RADIUS;
+    this._orbitAngle = 0;
     this.stars = Array.from({ length: BABY_COUNT }, (_, i) => ({
       state: 'nest', // 'nest' | 'explore' | 'return'
       x: 0, y: 0, vx: 0, vy: 0,
       slotPhase: (i / BABY_COUNT) * Math.PI * 2, // nest orbit slot
-      orbitHz: 0.30 + 0.14 * this.rand(),        // a touch quicker/eager than before
       bobPhase: this.rand() * Math.PI * 2,
       spin: this.rand() * Math.PI * 2,
       spinHz: (0.5 + 0.6 * this.rand()) * (this.rand() < 0.5 ? -1 : 1),
@@ -67,10 +70,12 @@ export class BabyStars {
   }
 
   _slot(star, base) {
-    const a = star.slotPhase + this._t * star.orbitHz * Math.PI * 2;
+    // Keep the three satellites in separate slots around the larger
+    // six-point star. Different angular speeds made them converge.
+    const a = star.slotPhase + this._orbitAngle;
     return {
-      x: base.x + NEST_RADIUS * Math.cos(a),
-      y: base.y + NEST_RADIUS * 0.7 * Math.sin(a) + 2.5 * Math.sin(this._t * 2.1 + star.bobPhase),
+      x: base.x + this._orbitRadius * Math.cos(a),
+      y: base.y + this._orbitRadius * 0.89 * Math.sin(a) + 2.5 * Math.sin(this._t * 2.1 + star.bobPhase),
     };
   }
 
@@ -93,6 +98,11 @@ export class BabyStars {
     this._nowMs = nowMs;
     const { epic = 0, pulse = 1, interests = [], pointer = null } = ctx || {};
     this._epic = epic;
+    this._reduced = !!ctx?.reducedFlash;
+    this._particleMul = ctx?.particleMul ?? 1;
+    this._base = base;
+    this._orbitRadius = ctx?.orbitRadius ?? NEST_RADIUS;
+    this._orbitAngle += dtSec * Math.PI * 2 * (this._reduced ? 0.13 : 0.25 + 0.09 * epic + 0.04 * (pulse - 1));
     this._pointer = pointer;
     this._pulse += (pulse - this._pulse) * Math.min(1, dtSec / 0.1);
 
@@ -140,6 +150,15 @@ export class BabyStars {
 
       const goal = star.state === 'explore' ? star.target : this._slot(star, base);
       // Returning home under a loud sky is urgent; exploring is a saunter.
+      if (star.state === 'nest') {
+        // Orbital coordinates are relative to the moving parent. Filtering
+        // absolute screen positions made all three lag inside her body.
+        star.vx = (goal.x - star.x) / Math.max(1e-4, dtSec);
+        star.vy = (goal.y - star.y) / Math.max(1e-4, dtSec);
+        star.x = goal.x;
+        star.y = goal.y;
+        continue;
+      }
       const urgency = star.state === 'return' && loud ? 2.2 : star.state === 'explore' ? 0.6 : 1;
       star.vx += (KP * urgency * (goal.x - star.x) - KD * star.vx) * dtSec;
       star.vy += (KP * urgency * (goal.y - star.y) - KD * star.vy) * dtSec;
@@ -166,10 +185,10 @@ export class BabyStars {
     for (const star of this.stars) {
       const speed = Math.hypot(star.vx, star.vy);
       const rate = (star.state === 'nest' ? 0.6 : 3) * Math.min(1, speed / 120) + 0.15;
-      this._emitAccum += rate * dtSec * 60;
+      this._emitAccum += rate * dtSec * 32 * this._particleMul;
       while (this._emitAccum >= 1) {
         this._emitAccum -= 1;
-        this.trail.spawn({ x: star.x, y: star.y, life: 0.3 + 0.25 * this.rand() });
+        this.trail.spawn({ x: star.x, y: star.y, life: 0.3 + 0.25 * this._dustRand() });
       }
     }
     this.trail.step(dtSec, (o, dt) => { o.age += dt; return o.age < o.life; });
@@ -184,10 +203,10 @@ export class BabyStars {
     // Stardust trail (behind the cores), additive like Midasus's ribbon.
     if (this.trail.active.length) {
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalCompositeOperation = flashCompositeOp(this._reduced);
       for (const p of this.trail.active) {
         const u = p.age / p.life;
-        ctx.fillStyle = `hsla(${hue},${sat}%,74%,${((1 - u) * 0.55).toFixed(3)})`;
+        ctx.fillStyle = `hsla(${hue},${sat}%,74%,${capFlashAlpha((1 - u) * 0.47, this._reduced).toFixed(3)})`;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 1.8 * (1 - u), 0, Math.PI * 2);
         ctx.fill();
@@ -195,6 +214,21 @@ export class BabyStars {
       ctx.restore();
     }
 
+    // The arcs are incomplete, keeping the star's silhouette open. Only
+    // occupied slots have a wake while an explorer runs ahead.
+    if (this._base && this._particleMul > 0.5) {
+      ctx.save();
+      ctx.strokeStyle = `hsla(${hue},80%,81%,0.42)`;
+      ctx.lineWidth = 1.15;
+      for (const star of this.stars) {
+        if (star.state !== 'nest') continue;
+        const angle = star.slotPhase + this._orbitAngle;
+        ctx.beginPath();
+        ctx.ellipse(this._base.x, this._base.y, this._orbitRadius, this._orbitRadius * 0.89, 0, angle - 0.64, angle - 0.12);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
     this.stars.forEach((star, i) => {
       const h = (hue + 24 * (i - 1) + 360) % 360;
       const away = star.state !== 'nest';
@@ -211,12 +245,12 @@ export class BabyStars {
       // Same visualization intensity as the mains: a spectral glow halo that
       // breathes with Midasus's pulse and swells with the song's epic-ness.
       const glowR = (away ? 13 : 10) * pulse * (1 + 0.3 * epic);
-      drawGlowHalo(ctx, cx, cy, glowR, glowR, h, 0.4 + 0.35 * epic, { sat, light: 80 });
+      if (!this._reduced) drawGlowHalo(ctx, cx, cy, glowR, glowR, h, 0.28 + 0.1 * epic, { sat, light: 80 });
 
       const scale = (away ? 1.15 : 1) * pulse;
       drawMeshPart(ctx, BABY_STAR_MESH, this._meshRest, {
         tx: cx, ty: cy, rot: star.spin, scaleX: scale, scaleY: scale,
-      }, h, { satBase: sat, lightBase: 76, alpha: away ? 0.95 : 0.82, widthBase: 1.3, outline: true });
+      }, h, { satBase: sat, lightBase: 76, alpha: away ? 0.95 : 0.89, widthBase: 1.3, widthGlow: 0.55, outline: { widthAdd: 2 } });
     });
 
     // Fourth-wall whisper text overlay removed (was drawing lines like

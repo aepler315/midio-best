@@ -5,7 +5,8 @@
 import { Role } from '../core/NoteEvent.js';
 import { visualNow } from '../core/ChoreoClock.js';
 import { ObjectPool } from '../utils/ObjectPool.js';
-import { clamp, lerp, mulberry32, softRepel1D } from '../utils/math.js';
+import { clamp, clamp01, lerp, mulberry32, smoothstep } from '../utils/math.js';
+import { capFlashAlpha, flashCompositeOp } from '../ui/Accessibility.js';
 import { MIDASUS_MESH, MIDASUS_HEX_R } from '../render/meshes.js';
 import { computeRestLengths, drawMeshPart, displaceMeshRadial, meltMesh, drawGlowHalo } from '../render/MeshDrawer.js';
 import { midasusSurfaceHue } from '../render/ColorLaw.js';
@@ -17,10 +18,10 @@ import { FlourishGate } from './FlourishGate.js';
 import { MIDASUS_CURVES, MIDASUS_CURVE_NAMES, HARMONOGRAPH_DECAY_MS, normalizeCurveEnv } from './MidasusCurves.js';
 
 const SILENCE_MS = 800;
-const BLEND_SEC = 0.4;
+const BLEND_SEC = 0.23;
 const KP = 90, KD = 12;
 const SNAP = 0.70;
-const DRAW_SCALE = 5.4; // 3× the previous 1.8 stage scale — she's the star of the sky
+const DRAW_SCALE = 4.55;
 const BANK_GAIN = 0.0016, BANK_MAX = 0.6; // she rolls into her darts
 const SLASH_LIFE_SEC = 0.18;
 // Pirouette rate limit: a full 320ms roll on every vel>0.85 note meant a
@@ -32,8 +33,8 @@ const PIROUETTE_CHANCE = 0.5, PIROUETTE_CHANCE_HOT = 0.85;
 // wider and longer than the single-accent pirouette so it reads as its own
 // distinct move, "turning into a spinning disc" rather than just a hard bank.
 const DISC_MS = 420;
-const DISC_TURNS = 2.4;
-const DISC_SCALE_PEAK = 1.9; // both axes together -- see draw()'s presScale
+const DISC_TURNS = 1;
+const DISC_SCALE_PEAK = 1.13;
 // Anticipation (ChoreoClock): she launches her dart this far BEFORE each
 // note so she's arriving as it sounds -- the impact FX (burst/slash/pulse)
 // wait for the note's own heard moment.
@@ -55,6 +56,18 @@ export class Midasus {
     const filter = noteFilter || ((e) => e.role === Role.MELODY);
     this.q = timeline.filter(filter).sort((a, b) => a.tMs - b.tMs);
     this.i = 0;
+    // Keep the strongest tone of each sustained bar chord. These events
+    // survive even when there is no pitched melody for her to track.
+    this.chords = [];
+    for (const e of timeline) {
+      if (e.role !== Role.PAD || !Number.isFinite(e.pitch)) continue;
+      const last = this.chords.at(-1);
+      if (last?.tMs !== e.tMs) this.chords.push(e);
+      else if (e.vel > last.vel) this.chords[this.chords.length - 1] = e;
+    }
+    this._chordIndex = 0;
+    this._harmonicLift = 0;
+    this._flightNote = null;
     this._impacts = []; // scheduled note-impact FX, drained at each note's heard moment
     this.visualLagMs = 0; // output-latency compensation, set by Simulation each step
 
@@ -75,6 +88,8 @@ export class Midasus {
     this.rest = 0; // 0 = active/full color, 1 = resting/desaturated
 
     this.rand = mulberry32(seed);
+    // Changes to adaptive particle counts cannot reroll the choreography.
+    this._dustRand = mulberry32(seed ^ 0x53544152);
     this.phi = 0;
     this.particles = new ObjectPool(() => ({}), (o, init) => Object.assign(o, init, { age: 0 }), 600);
     this._emitAccum = 0;
@@ -139,10 +154,10 @@ export class Midasus {
     const norm = clamp((n.pitch - this.pMin) / (this.pMax - this.pMin), 0, 1);
     // Floor raised (was yFloor-120) -- her lowest notes used to sit inside
     // Midio's own body; now even the deepest pitch keeps clear headroom.
-    const y = lerp(this.yFloor - 210, this.yCeiling + 60, norm);
+    const y = lerp(this.yFloor - 215, this.yCeiling + 147, norm);
     const x = this.midio.screenX + 150 + 55 * n.vel;
     // The ensemble pulls her across the stage; pitch stays primary vertically.
-    if (this._ens) {
+    if (Number.isFinite(this._ens?.x) && Number.isFinite(this._ens?.y)) {
       return {
         x: x * 0.35 + this._ens.x * 0.65,
         y: y + clamp(this._ens.y - y, -110, 110) * 0.35,
@@ -152,10 +167,9 @@ export class Midasus {
   }
 
   _orbitAnchor(nowMs, calmLevel) {
-    const ax = this._ens ? this._ens.x : this.midio.screenX;
-    // Raised (was -130) -- her rest orbit used to sit low enough to overlap
-    // Midio when he's grounded; now it clears him by a real margin.
-    const ay = this.midio.groundY - this.midio.y - 230;
+    const ax = this._ens?.x ?? this.midio.screenX + 190;
+    // Inheriting all of Midio's jump threw her off frame on a high leap.
+    const ay = this.yFloor * 0.49;
     const t = nowMs / 1000;
     // Calm sections: the orbit widens and slows -- a lazier, dreamier drift
     // instead of the tighter, quicker figure she traces when energetic.
@@ -169,15 +183,52 @@ export class Midasus {
     return { x: ax + p.x, y: ay + p.y };
   }
 
+  // The sky and the cast share the 64px overscan at neutral zoom. Keep
+  // room inside it for the six tips, satellite orbits, roll and shake.
+  _safeFlight(point) {
+    const e = this._ens;
+    const midioX = e?.midioDrawX ?? this.midio.screenX;
+    const top = Math.max(this.yCeiling + 95, 165);
+    const bottom = Math.max(top, Math.min(this.stageH * 0.66, this.yFloor - 155));
+    const right = this.stageW - 110;
+    const floor = (x) => Number.isFinite(e?.broshiY) && Number.isFinite(e.broshiX)
+      ? lerp(clamp(e.broshiY - 128, top, bottom), bottom, smoothstep(85, 180, Math.abs(e.broshiX - x)))
+      : bottom;
+    const left = Math.min(right, Math.max(175, midioX + 145));
+    point.x = clamp(point.x, left, right);
+    point.y = clamp(point.y, top, floor(point.x));
+    const body = e?.celestial;
+    if (!body || body.alpha <= 0.02) return;
+    const r = (body.radius ?? body.r ?? 0) + 85;
+    const dx = point.x - body.x, dy = point.y - body.y;
+    if (dx * dx + dy * dy >= r * r) return;
+
+    // Slide along the lit limb. Near an edge, turn until the next tangent
+    // clears the runners too. Simple radial projection can pin her behind
+    // the moon against the top of the frame.
+    const start = Math.atan2(dy, dx);
+    for (let i = 0; i <= 160; i++) {
+      const a = start + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * Math.PI / 80;
+      const x = body.x + Math.cos(a) * r, y = body.y + Math.sin(a) * r;
+      if (y >= top && y <= floor(x) && x >= left && x <= right) {
+        point.x = x;
+        point.y = y;
+        return;
+      }
+    }
+  }
+
   _hueOf(pitch) { return (((pitch % 12) + 12) % 12) * 30; }
 
   _burst(n, hue) {
     for (let i = 0; i < n; i++) {
-      const ang = this.rand() * Math.PI * 2;
-      const speed = 40 + 80 * this.rand();
+      const ang = (i % 6) * Math.PI / 3 + this._dustRand() * 0.32;
+      const speed = 80 + 80 * this._dustRand();
+      const offset = this.coreRadius * 0.83;
       this.particles.spawn({
-        x: this.p.x, y: this.p.y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed,
-        size: 4, hue, life: 0.3 + 0.2 * this.rand(),
+        x: this.p.x + Math.cos(ang) * offset, y: this.p.y + Math.sin(ang) * offset,
+        vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed,
+        size: 4, hue, life: 0.3 + 0.2 * this._dustRand(),
       });
     }
   }
@@ -188,9 +239,9 @@ export class Midasus {
     const calmLevel = this._calmLevel || 0;
     this.particles.spawn({
       x: this.p.x, y: this.p.y,
-      vx: this.v.x * 0.3 + (this.rand() * 2 - 1) * jitter,
-      vy: this.v.y * 0.3 + (this.rand() * 2 - 1) * jitter,
-      size: 3, hue: this.hue, life: ((260 + 160 * this.rand()) * (1 + 0.6 * calmLevel)) / 1000,
+      vx: this.v.x * 0.08 + (this._dustRand() * 2 - 1) * jitter,
+      vy: this.v.y * 0.08 + (this._dustRand() * 2 - 1) * jitter,
+      size: 3, hue: this.hue, life: ((360 + 180 * this._dustRand()) * (1 + 0.6 * calmLevel)) / 1000,
     });
   }
 
@@ -198,6 +249,16 @@ export class Midasus {
     this._calmLevel = calmLevel;
     this._ens = ensemble;
     this._nowMs = nowMs;
+    const vNowMs = visualNow(nowMs, this.visualLagMs);
+    const reduced = !!ensemble?.reducedFlash;
+    const beat = clamp(ensemble?.beatPeriodMs || 500, 250, 1200);
+    const climax = clamp01(ensemble?.climax || 0);
+    while (this.chords[this._chordIndex]?.tMs <= vNowMs) this._chordIndex++;
+    const tone = this.chords[this._chordIndex - 1];
+    const interval = tone && this._chordIndex > 1 ? tone.pitch - this.chords[this._chordIndex - 2].pitch : 0;
+    const chordU = tone ? clamp01((vNowMs - tone.tMs) / Math.max(300, tone.durMs || 2 * beat)) : 0;
+    const chordArc = Math.sin(chordU * Math.PI);
+    this._harmonicLift = chordArc * clamp(interval * 5, -42, 42);
     // Disc spin: a trio-wide flourish, cued and rate-limited by
     // EnsembleDirector.maybeDisc on a section change / drop / combo
     // milestone. It used to fire on ensemble.justClean -- but the show is
@@ -207,9 +268,11 @@ export class Midasus {
     // Apex-on-beat (ChoreoClock): the DART starts early -- cursor runs
     // ANTICIPATE_MS ahead, so the 70% trajectory snap and the PD pursuit
     // are already carrying her toward the perch as the note arrives...
-    while (this.i < this.q.length && this.q[this.i].tMs <= nowMs + ANTICIPATE_MS) {
+    while (this.i < this.q.length && this.q[this.i].tMs <= vNowMs + ANTICIPATE_MS) {
       const n = this.q[this.i++];
+      this._flightNote = n;
       const t = this._target(n);
+      this._safeFlight(t);
       // Dart toward the target as a VELOCITY kick, not an instant position
       // jump. This used to move her SNAP of the remaining distance in a
       // single frame -- a real teleport, one per note, which on a normal
@@ -220,7 +283,7 @@ export class Midasus {
       // and eases her the rest of the way -- same destination, same
       // "arriving as the note sounds" timing, but the travel is now an
       // actual, visible motion instead of a pop.
-      const boostSec = ANTICIPATE_MS / 1000;
+      const boostSec = ANTICIPATE_MS / 1000 * (reduced ? 2.4 : 1);
       this.v.x = SNAP * (t.x - this.p.x) / boostSec;
       this.v.y = SNAP * (t.y - this.p.y) / boostSec;
       this.hue = this._hueOf(n.pitch);
@@ -232,7 +295,6 @@ export class Midasus {
     }
     // ...while the IMPACT (burst, slash, pulse, core ring) waits for the
     // note's own heard moment: move early, hit exactly on time.
-    const vNowMs = visualNow(nowMs, this.visualLagMs);
     while (this._impacts.length && this._impacts[0].tMs <= vNowMs) {
       const n = this._impacts.shift();
       // Stamped at the heard moment (not at dart time, which runs up to
@@ -248,13 +310,13 @@ export class Midasus {
       // The impacting NOTE's own color -- this.hue has already darted ahead
       // to a newer note on dense passages, same reason the slash below
       // re-derives it from n.pitch.
-      this._burst(8 + 24 * n.vel, this._hueOf(n.pitch));
+      this._burst((5 + 10 * n.vel) * particleMul * (reduced ? 0.4 : 1), this._hueOf(n.pitch));
       this.pulse = 1.7 + 0.5 * n.vel; // a brief mesh flash on each note onset
-      this.modal.excite(1.2 + 3 * n.vel);
+      this.modal.excite((0.14 + 0.3 * n.vel) * (reduced ? 0.4 : 1));
       if (n.vel > 0.75) this.debris.burst(n.vel); // hard notes fling the shards outward
       // A slash: a bright cut through her position along her motion.
       const sp = Math.hypot(this.v.x, this.v.y);
-      const ang = sp > 20 ? Math.atan2(this.v.y, this.v.x) : this.rand() * Math.PI * 2;
+      const ang = sp > 20 ? Math.atan2(this.v.y, this.v.x) : this._dustRand() * Math.PI * 2;
       this.slashes.push({ x: this.p.x, y: this.p.y, ang, len: 26 + 60 * n.vel, age: 0, hue: this._hueOf(n.pitch) });
       if (this.slashes.length > 8) this.slashes.shift();
     }
@@ -263,12 +325,28 @@ export class Midasus {
     this.modal.update(dtSec);
     this.phi += 0.15 * dtSec;
 
-    const nxt = this.q[this.i];
-    const silence = nowMs - this.lastNoteMs >= SILENCE_MS || !nxt;
-    const target = silence ? this._orbitAnchor(nowMs, calmLevel) : this._target(nxt);
-    if (ensemble?.part && !this.voyage.active) {
-      target.x = clamp(target.x + ensemble.part.travel, this.stageW * 0.06, this.stageW * 0.94);
-      target.y = clamp(target.y - ensemble.part.lift, this.yCeiling, this.yFloor);
+    // The queue head is the *next* unanticipated note. Pursuing it sent
+    // the star toward a future pitch while a long note was still sounding.
+    // A newly sought segment may start inside a sustained note. Continue
+    // that trajectory without replaying its attack, particles or roll.
+    if (!this._flightNote && this.i > 0) this._flightNote = this.q[this.i - 1];
+    const note = this._flightNote;
+    const age = note ? vNowMs - note.tMs : Infinity;
+    const duration = note?.durMs || 0;
+    const silence = age >= Math.max(SILENCE_MS, duration);
+    const target = silence ? this._orbitAnchor(vNowMs, calmLevel) : this._target(note);
+    if (!this.voyage.active) {
+      // A held note sweeps a banking arc. Short accents stay precise darts.
+      const u = clamp01(age / Math.max(1, duration));
+      const sustain = smoothstep(beat * 0.45, beat * 1.6, duration);
+      const reach = (reduced ? 0.38 : 1) * (1 + 0.32 * climax);
+      const sweep = sustain * Math.sin(Math.PI * u);
+      const side = this._lastIntervalSemitones < 0 ? -1 : 1;
+      target.x += (ensemble?.part?.travel || 0)
+        + reach * (side * 105 * sweep + 48 * chordArc * Math.cos(Math.PI * chordU));
+      target.y += reach * (66 * sweep * Math.cos(Math.PI * u) - this._harmonicLift)
+        - (ensemble?.part?.lift || 0);
+      this._safeFlight(target);
     }
     const restTarget = silence ? 1 : 0;
     this.rest += clamp((restTarget - this.rest) * (dtSec / BLEND_SEC), -1, 1);
@@ -302,8 +380,8 @@ export class Midasus {
     const pirU = (vNowMs - this._pirouetteStartMs) / 320;
     this.rollExtra = pirU >= 0 && pirU < 1 ? Math.PI * 2 * (1 - (1 - pirU) ** 3) : 0;
 
-    // Disc spin: a wide, fast turn distinct from the single-accent
-    // pirouette above -- more turns, and (unlike rollExtra) it carries its
+    // Disc spin: a slower, wider turn distinct from the single-accent
+    // pirouette above -- unlike rollExtra it carries its
     // own scale swell so she visibly widens into a spinning disc rather
     // than just banking harder. Smoothstep in and back out so she reads as
     // *turning into* the disc and back, not popping to it.
@@ -317,34 +395,20 @@ export class Midasus {
       this._discScale = 1;
     }
 
-    this.v.x += (KP * (target.x - this.p.x) - KD * this.v.x) * dtSec;
-    this.v.y += (KP * (target.y - this.p.y) - KD * this.v.y) * dtSec;
-    // Soft personal space: drift off Midio and Broshi when she crowds them
-    // (quadratic falloff — never a hard shove). Strengthened on X (was 240)
-    // -- against the KP=90 target spring, 240 was negligible whenever a low
-    // note's target sat anywhere near his own x, so a low note could still
-    // slide her right through him; strong enough now to actually win a tug
-    // of war against the spring at close range.
-    const midioX = this.midio.screenX;
-    const midioY = this.midio.groundY - this.midio.y - 30;
-    this.v.x += softRepel1D(this.p.x, midioX, 170, 900) * dtSec;
-    this.v.y += softRepel1D(this.p.y, midioY, 100, 160) * dtSec;
-    if (this._ens && Number.isFinite(this._ens.broshiX)) {
-      // Matched to Broshi's own repel-from-Midasus (Broshi.js SOFT_REPEL_MIDASUS)
-      // -- previously much weaker than the Midio repel above, so the trio's
-      // two "orbiting" characters still crowded each other even once each was
-      // separately well clear of Midio.
-      this.v.x += softRepel1D(this.p.x, this._ens.broshiX, 160, 450) * dtSec;
-      if (Number.isFinite(this._ens.broshiY)) {
-        this.v.y += softRepel1D(this.p.y, this._ens.broshiY, 110, 200) * dtSec;
-      }
-    }
+    const stiffness = KP * (reduced ? 0.53 : 1);
+    const speedLimit = reduced ? 430 : 1050;
+    this.v.x += (stiffness * (target.x - this.p.x) - KD * this.v.x) * dtSec;
+    this.v.y += (stiffness * (target.y - this.p.y) - KD * this.v.y) * dtSec;
+    const damp = Math.max(1, Math.hypot(this.v.x, this.v.y) / speedLimit);
+    this.v.x /= damp;
+    this.v.y /= damp;
     this.p.x += this.v.x * dtSec;
     this.p.y += this.v.y * dtSec;
+    if (!this.voyage.active) this._safeFlight(this.p);
 
     const speed = Math.hypot(this.v.x, this.v.y);
     const rateMul = 0.15 + 0.85 * (1 - this.rest);
-    const rate = (2 + 26 * Math.min(1, speed / 1400)) * rateMul * particleMul;
+    const rate = (0.6 + 3 * Math.min(1, speed / 800)) * rateMul * particleMul * (reduced ? 0.4 : 1);
     this._emitAccum += rate * dtSec * 60;
     while (this._emitAccum >= 1) { this._emitAccum -= 1; this._emitStreak(speed); }
 
@@ -401,7 +465,9 @@ export class Midasus {
     this.babies.update(nowMs, dtSec, this.p, calmLevel, {
       epic: this._ens ? (this._ens.epic || 0) : 0,
       melt: this._ens ? (this._ens.melt || 0) : 0,
-      pulse: this.pulse,
+      pulse: 1 + (this.pulse - 1) * (reduced ? 0.12 : 0.38),
+      orbitRadius: 70 + 7 * chordArc + 6 * climax,
+      particleMul, reducedFlash: reduced,
       interests: (this._ens && this._ens.interests && this._ens.interests.length)
         ? this._ens.interests
         : [{ x: this.midio.screenX, y: this.midio.groundY - this.midio.y - 40 }],
@@ -438,10 +504,17 @@ export class Midasus {
     }
   }
 
-  /** Current on-screen width in px -- pulses in sync with her core on note
-   *  onsets (the same `pulse` value her mesh render uses), then settles. */
+  // A strong attack, section swell and a disc flourish can coincide.
+  // Only the accents and satellites get the full impulse. The star stays
+  // within a predictable diameter, including the radius used by its shadow.
+  get coreRadius() {
+    const accent = (this.pulse - 1) * (this._ens?.reducedFlash ? 0.06 : 0.18);
+    const scale = (1 + accent) * (this._ens?.swell ?? 1) * this._discScale;
+    return MIDASUS_HEX_R * DRAW_SCALE * Math.min(1.32, scale) * this.voyage.presentationScale;
+  }
+
   get shadowWidthPx() {
-    return 2 * MIDASUS_HEX_R * DRAW_SCALE * this.pulse;
+    return 2 * this.coreRadius;
   }
 
   draw(ctx, particleMul = 1, lights = null) {
@@ -452,24 +525,20 @@ export class Midasus {
     // ticked past 0.02, ~24ms into a voyage -- the whole departure/return
     // was invisible).
     if (this.voyage.phase === VoyagePhase.DEEP_SPACE) return;
-    // Shared build-up swell (EnsembleDirector.swell) composes with her own
-    // voyage presentation scale -- 1 (no-op) outside a build-up.
-    const swell = this._ens && this._ens.swell != null ? this._ens.swell : 1;
-    // _discScale composes here rather than replacing presScale, so a clean
-    // combo mid-voyage still widens her, on top of whatever the launch/climb
-    // is already doing -- and because scaleX/scaleY below both read this
-    // same value, growing it widens BOTH axes together (her disc, unlike
-    // Midio's single-axis pinch, spans x and y equally).
-    const presScale = this.voyage.presentationScale * swell * this._discScale;
-    const sat = Math.round(38 - 18 * this.rest);
+    const reduced = !!this._ens?.reducedFlash;
+    const radius = this.coreRadius;
+    const sat = Math.round(64 - 18 * this.rest);
     const surfaceHue = midasusSurfaceHue(this.hue);
-    this.debris.draw(ctx, this.hue, this.rest, particleMul); // behind her core and trail
+    ctx.save();
+    if (!reduced && particleMul > 0) this.debris.draw(ctx, this.hue, this.rest, particleMul); // behind her core and trail
     // Calm sections fade the ribbon rather than shortening it -- the longer
     // reach comes from _emitStreak's extended particle life, this is the
     // "fainter" half of that same trade.
     const calmFade = 1 - 0.4 * (this._calmLevel || 0);
     for (const p of this.particles.active) {
       const t = p.age / p.life;
+      // Preserve negative space inside the triangles even at a chord hit.
+      if ((p.x - this.p.x) ** 2 + (p.y - this.p.y) ** 2 < radius * radius * 0.85) continue;
       const size = p.size * (1 - t);
       if (size <= 0) continue;
       ctx.fillStyle = `hsla(${p.hue},${sat}%,65%,${(1 - t) * 0.9 * calmFade})`;
@@ -479,7 +548,8 @@ export class Midasus {
     }
     // Note slashes: bright cuts along her velocity, gone in a blink.
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation = flashCompositeOp(reduced);
+    ctx.globalAlpha *= capFlashAlpha(0.64, reduced);
     ctx.lineCap = 'round';
     for (const s of this.slashes) {
       const u = s.age / SLASH_LIFE_SEC;
@@ -493,41 +563,57 @@ export class Midasus {
     }
     ctx.restore();
 
+    // The hexagram occludes satellites when they cross behind it.
+    this.babies.draw(ctx, surfaceHue, this.rest);
     const hub = MIDASUS_MESH.vertices[0];
     const coreMesh = meltMesh(
       displaceMeshRadial(MIDASUS_MESH, hub.x, hub.y, this.modal),
-      hub.x, hub.y, (this._nowMs || 0) / 1000, (this._ens ? this._ens.melt : 0) * 0.7, 3,
+      hub.x, hub.y, (this._nowMs || 0) / 1000, Math.min(0.38, (this._ens?.melt || 0) * 0.07), 3,
     );
+    // Limit the modal bank's local displacement to 9% of a ray. Dense
+    // chords may excite several modes at once. Never invert a star point.
+    if (coreMesh !== MIDASUS_MESH) {
+      for (let i = 1; i < MIDASUS_MESH.vertices.length; i++) {
+        const v = coreMesh.vertices[i], original = MIDASUS_MESH.vertices[i];
+        const dx = v.x - original.x, dy = v.y - original.y;
+        const f = Math.max(1, Math.hypot(dx, dy) / 0.76);
+        v.x = original.x + dx / f;
+        v.y = original.y + dy / f;
+      }
+    }
     // Banking: she rolls into her darts like something with mass, and her
     // pulse breathes on her ensemble phase -- in step when the trio locks.
     const bank = clamp(this.v.x * BANK_GAIN, -BANK_MAX, BANK_MAX)
-      + (this._ens ? 0.08 * Math.sin(this._ens.phase) : 0);
+      + (0.08 * Math.sin(this._ens?.phase || 0));
 
     const phraseBank = this.voyage.active ? 0 : (this._ens?.part?.bank ?? 0) * Math.PI / 180;
-    const rot = bank + phraseBank + this.rollExtra + this._discRoll; // pirouette + disc spin ride on top of the banking
+    const rot = reduced ? 0.42 * (bank + phraseBank) : bank + phraseBank + this.rollExtra + this._discRoll;
+    const coreGlowR = radius * 1.52;
+    drawGlowHalo(ctx, this.p.x, this.p.y, coreGlowR, coreGlowR, surfaceHue, reduced ? 0.05 : 0.14, { sat, light: 65 });
+    // A cool transparent backing preserves the six points when crossing
+    // the brightest ridge. The two triangles still read as open wire.
+    const shade = ctx.createRadialGradient(this.p.x, this.p.y, 0, this.p.x, this.p.y, coreGlowR);
+    shade.addColorStop(0, 'rgba(11,9,32,0.49)');
+    shade.addColorStop(0.62, 'rgba(19,15,48,0.28)');
+    shade.addColorStop(1, 'rgba(15,10,40,0)');
+    ctx.fillStyle = shade;
+    ctx.beginPath();
+    ctx.arc(this.p.x, this.p.y, coreGlowR, 0, Math.PI * 2);
+    ctx.fill();
 
-    // Keep the halo modest — a huge soft disc under the hexagram read as a
-    // broken white blob next to Broshi's clean wireframe. presScale swells
-    // her before a voyage launch and recedes her through the climb (1
-    // outside a voyage, so ordinary performance is untouched).
-    const coreGlowR = MIDASUS_HEX_R * 1.55 * this.pulse * DRAW_SCALE * presScale;
-    drawGlowHalo(ctx, this.p.x, this.p.y, coreGlowR, coreGlowR, surfaceHue, 0.32, { sat, light: 74 });
-
-    // Ink contour (outline) under the crisp pass: her diamond stays
-    // knife-edged against the blurred halo drawn just above.
     drawMeshPart(ctx, coreMesh, this._meshRest, {
       tx: this.p.x, ty: this.p.y, rot,
-      scaleX: this.pulse * DRAW_SCALE * presScale, scaleY: this.pulse * DRAW_SCALE * presScale,
-      // Rare shared transition tumble (see EnsembleDirector.maybeTumble).
-      rotX: this._ens ? (this._ens.tumbleRotX || 0) : 0,
-      rotY: this._ens ? (this._ens.tumbleRotY || 0) : 0,
+      scaleX: radius / MIDASUS_HEX_R, scaleY: radius / MIDASUS_HEX_R,
+      // A full orthographic turn collapsed all six rays to a single line.
+      rotX: reduced ? 0 : 0.49 * Math.sin(this._ens?.tumbleRotX || 0),
+      rotY: reduced ? 0 : 0.49 * Math.sin(this._ens?.tumbleRotY || 0),
     }, surfaceHue, {
-      satBase: sat, lightBase: 70, outline: true,
-      widthBase: 2.1, widthGlow: 2.4,
+      satBase: sat, lightBase: 71, glowBoost: 13, alpha: 1,
+      outline: { widthAdd: 3.3, color: 'rgba(6,13,35,0.67)' },
+      widthBase: 2.5, widthGlow: 1.4,
       lights, // Movement VII: celestial + ground pulses (never her own glow -- see Renderer.draw)
     });
 
-    // The baby stars ride on top of her pass — small enough never to mask her.
-    this.babies.draw(ctx, surfaceHue, this.rest);
+    ctx.restore();
   }
 }

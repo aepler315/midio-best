@@ -406,3 +406,12 @@ test('the palette pass does not disturb the pin: intensive still never recovers'
   assert.equal(gov.level, MAX_LEVEL);
   assert.equal(gov.retroPalette, true);
 });
+
+test('adaptive backing sizes spare small presets and preserve the 8-bit grid', () => {
+  for (const [level, height] of [1080, 1080, 1080, 900, 720, 630, 540].entries()) {
+    const governor = new PerfGovernor({ startLevel: level });
+    assert.equal(Math.round(governor.resolutionScale(1080) * 1080), height);
+    assert.equal(governor.resolutionScale(480), 1);
+  }
+  assert.equal(new PerfGovernor({ retro: true }).resolutionScale(180), 1);
+});

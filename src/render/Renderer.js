@@ -2,15 +2,15 @@
 // telegraph glints -> world FX -> companions -> Midio -> foreground veil ->
 // cracks/shatter -> HUD. Layers are added incrementally as later stages land;
 // each stage guards on the subsystem's presence so this file grows additively.
-import { MIDIO_MESH, MIDIO_BODY, MIDIO_EYE, MIDIO_EYE_CY, MIDIO_EYE_SOCKET_R, midioEyeMesh, MIDIO_APOTHEOSIS_FOLDED, MIDIO_APOTHEOSIS_UNFOLDED } from './meshes.js';
-import { computeRestLengths, drawMeshPart, displaceMeshRadial, meltMesh, lerpMesh, applyTransform, drawGlowHalo } from './MeshDrawer.js';
+import { MIDIO_BODY, MIDIO_EYE, MIDIO_EYE_CY, MIDIO_EYE_SOCKET_R, midioEyeMesh } from './meshes.js';
+import { computeRestLengths, drawMeshPart, applyTransform, drawGlowHalo } from './MeshDrawer.js';
 import { midioMotion } from './MidioMotion.js';
 import { easeHueDeg } from './stellar.js';
 import { MIDIO_IDENTITY_HUE, REWARD_HUE, midasusSurfaceHue } from './ColorLaw.js';
-import { EpicycleShow } from './EpicycleShow.js';
+import { CRYSTAL_SCALE, crystalPose, crystalCut, drawCrystalFacets, drawCrystalWake } from './Crystal.js';
+import { drawFollowSpots } from './FollowSpots.js';
 import { ComposerStrip } from './ComposerStrip.js';
 import { RainbowBrush } from './RainbowBrush.js';
-import { GOLD_AFTERIMAGE_LIFE_MS } from '../sim/MidioPerformer.js';
 import { contactShadow } from '../world/ContactShadow.js';
 import { clamp, clamp01 } from '../utils/math.js';
 import { capFlashAlpha } from '../ui/Accessibility.js';
@@ -30,8 +30,6 @@ import { quantizeCanvas } from './PaletteQuantize.js';
 const SHAKE_MARGIN_PX = 64;
 const NIGHTLAPSE_BANK_RAD = 0.036;
 const NIGHTLAPSE_PERIOD_MS = 20000;
-
-const MIDIO_DRAW_SCALE = 2.15; // render-only; physics footprint stays 23px half-width
 
 // Fever aura: a screen-edge glow that only shows up once the player's earned
 // it -- silent below the threshold so it never competes with the vignette
@@ -87,7 +85,7 @@ export const BLOOM_BASE = 0.06; // steady glow present even at rest -- never fla
 // margin, or reduced-flash's own cap on the reactive term would be masked
 // by this ceiling clipping first -- the whole point of capping the
 // reactive term separately is that it still visibly tames the swell.
-const BLOOM_MAX = 0.75;          // hard ceiling so a maxed drop+fever never blows out
+const BLOOM_MAX = 0.36;          // hard ceiling so a maxed drop+fever never blows out
 
 // Heat distortion: a UV-warp lens over the fully composed frame for the two
 // things in this world that are actually on fire -- a drop's shock wave and
@@ -125,17 +123,8 @@ export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this._midioRestLengths = computeRestLengths(MIDIO_MESH);
     this._midioBodyRest = computeRestLengths(MIDIO_BODY);
     this._midioEyeRest = computeRestLengths(MIDIO_EYE);
-    this._apoBodyRest = computeRestLengths(MIDIO_APOTHEOSIS_FOLDED);
-    this.epicycles = new EpicycleShow();
-    // Seeded from whatever the performer already holds, not from null.
-    // `lastMilestone` persists for the whole Simulation, so a renderer rebuilt
-    // mid-song (a restart, a resize path) would otherwise see a milestone from
-    // minutes ago as "new" and replay it out of nowhere.
-    this._lastMilestoneMs = null;
-    this._milestoneSeeded = false;
     this.composer = null; // lazy: needs the conductor's timeline at first draw
     this.brush = new RainbowBrush();
     // Drop motion blur: a 3-slot ring of backing-store-sized canvases holding
@@ -241,17 +230,11 @@ export class Renderer {
     ctx.save();
     applyLandView(baseStageW, baseStageH);
 
-    // Ground view: a SECOND, never-zoomed transform that BiomeManager.draw()
-    // switches to right before painting the ground and everything from
-    // there forward (ground, footing, flood, and -- since nothing after
-    // biomeManager.draw() returns touches the transform again until the
-    // big restore below -- obstacles, contact shadows, every character,
-    // reflections, the foreground veil, and fracture cracks too).
-    //
-    // Pulling back used to widen the SAME zoomed transform the sky and
-    // mountains use, which shrinks literally everything uniformly -- the
-    // ground included, so it visibly slid up as you zoomed out. The
-    // mountains use the wider view while the ground keeps its original scale.
+    // #106 keeps the ground line fixed. Give the cast a smaller share of
+    // the pullback, anchored at the foot of the track. Extend the right
+    // and bottom coverage independently of the fixed celestial window.
+    const groundZoom = sim.reducedFlash ? 1 : 1 - 0.38 * clamp(1 - zoom, 0, 0.25);
+    const footing = sim.midio.groundY;
     const sxFixed = canvas.width / nominalW;
     const syFixed = canvas.height / nominalH;
     const groundStage = this._groundStageView || (this._groundStageView = { width: 0, height: 0 });
@@ -266,9 +249,13 @@ export class Renderer {
       ),
     };
     const groundView = {
-      stage: groundStage,
+      stage: {
+        width: groundStage.width / groundZoom,
+        height: footing + (groundStage.height - footing) / groundZoom,
+      },
       apply: () => {
-        ctx.setTransform(sxFixed, 0, 0, syFixed, 0, 0);
+        ctx.setTransform(sxFixed * groundZoom, 0, 0, syFixed * groundZoom,
+          0, syFixed * footing * (1 - groundZoom));
         applyLandView(nominalW, nominalH);
       },
     };
@@ -314,6 +301,7 @@ export class Renderer {
     // fully saturated, exactly per the hard rule.
     if (sim.coda) this._drawDesaturationOverlay(ctx, stage, sim.coda);
 
+    if (!perf?.retro) drawFollowSpots(ctx, sim, pose);
     if (sim.telegraph) sim.telegraph.draw(ctx, sim.midio.groundY);
     if (contactShadowsEnabled && sim.obstacles) {
       const groundYAt = groundField
@@ -337,65 +325,39 @@ export class Renderer {
     });
     if (sim.battle) this._drawBattleEnemies(ctx, sim);
 
-    // Rainbow brush: paint Midio's jump arcs, world-locked behind him.
-    // Purely cosmetic trail decoration -- sheds outright under sustained
-    // perf pressure (see PerfGovernor.brushEnabled) rather than just
-    // thinning, since up to 320 additive dabs redrawn every frame is real
-    // cost for zero gameplay content.
-    this.brush.update(sim.timeMs, pose.airborne, pose.worldX, pose.midioY, particleMul);
-    if (!sim.perf || sim.perf.brushEnabled) {
-      this.brush.draw(ctx, pose.worldX, pose.midioX, sim.timeMs, sim.apotheosis && sim.apotheosis.active ? 2 : 1, !!sim.reducedFlash, stage.width);
-    }
+    // Keep a sparse rainbow even on the cheapest rung. The original
+    // square trajectory is part of Midio's silhouette in motion.
+    const trailBudget = perf && !perf.brushEnabled ? 0.35 : particleMul;
+    this.brush.update(sim.timeMs, pose.airborne, pose.worldX, pose.midioY - 20, trailBudget);
+    this.brush.draw(ctx, pose.worldX, pose.midioX, sim.timeMs,
+      1 + 0.25 * (sim.performer?.leadStrength || 0), !!sim.reducedFlash, groundView.stage.width);
 
     // Contact shadows: grounds the trio to the terrain instead of letting
     // them read as floating. Drawn just before each character so the
     // shadow always sits directly underneath its owner in paint order.
-    if (contactShadowsEnabled && sim.broshi && sim.broshi.burrow.depth <= 0.02) {
+    if (sim.broshi && sim.broshi.burrow.depth <= 0.02) {
       this._drawContactShadow(ctx, contactShadow(sim.broshi.renderX, sim.broshi.groundY, sim.broshi.hopY, sim.broshi.shadowWidthPx, light));
     }
     if (sim.broshi) sim.broshi.draw(ctx, pose, companionLights, sim.focus ? sim.focus.mul('burrow') : 1);
 
-    if (sim.performer) {
-      this._drawMidioAfterimages(ctx, sim.performer, pose.midioDrawX, MIDIO_IDENTITY_HUE);
-      this._drawGoldAfterimages(ctx, sim.performer, pose.midioDrawX, sim.timeMs);
+    if (sim.performer && !sim.reducedFlash && !perf?.retro) {
+      drawCrystalWake(ctx, sim.performer, pose,
+        sim.apotheosis?.active ? REWARD_HUE : MIDIO_IDENTITY_HUE, sim.timeMs);
     }
-    const midioWidthPx = sim.midio.halfWidth * 2 * MIDIO_DRAW_SCALE * pose.scaleX;
+    const midioWidthPx = sim.midio.halfWidth * 2 * CRYSTAL_SCALE * pose.scaleX;
     const midioHeightAbove = sim.midio.groundY - pose.midioY;
-    if (contactShadowsEnabled) {
+    if (Number.isFinite(pose.midioDrawX)) {
       this._drawContactShadow(ctx, contactShadow(pose.midioDrawX, sim.midio.groundY, midioHeightAbove, midioWidthPx, light));
     }
-    // Fever adds its own glow on top of the vibe's epic-ness -- a hot streak
-    // makes Midio himself burn brighter, not just the world around him.
-    const feverGlow = sim.fever ? 3.0 * sim.fever.level : 0;
-    // The old 2.5 floor melted him well past meltMesh's 0.02 no-op threshold
-    // even at epic=0, so he was always visibly liquid regardless of what the
-    // music was doing -- a quiet verse and an epic passage looked like the
-    // same character. Trading most of that floor for range (epic still
-    // reaches its old ~7.0 ceiling at 1) lets a genuinely quiet section
-    // bring him close to rest, so the swell into an epic passage is
-    // something that actually happens rather than something that was
-    // always half-happening.
-    const vibeMelt = sim.vibe ? 0.3 + 6.7 * sim.vibe.epic : 0;
+    const feverGlow = sim.fever ? 2 * sim.fever.level : 0;
+    const vibeMelt = sim.vibe ? 6 * sim.vibe.epic : 0;
     this._drawMidio(ctx, pose, sim.performer, sim.timeMs / 1000, vibeMelt + feverGlow, sim.apotheosis, sim.reducedFlash, MIDIO_IDENTITY_HUE, sim.ensemble, companionLights, sim.focus ? sim.focus.mul('midio') : 1, sim.gaze,
       sim.beatAnchor && sim.beatAnchor.periodMs > 0
         ? sim.beatAnchor.phaseRad(sim.timeMs) / (Math.PI * 2)
         : null);
 
-    // Combo milestone: a Fourier epicycle machine draws the digit above Midio.
-    const lm = sim.performer ? sim.performer.lastMilestone : null;
-    if (!this._milestoneSeeded) {
-      this._milestoneSeeded = true;
-      this._lastMilestoneMs = lm ? lm.atMs : null; // adopt, don't replay
-    } else if (lm && lm.atMs !== this._lastMilestoneMs) {
-      this._lastMilestoneMs = lm.atMs;
-      this.epicycles.trigger(lm.idx, pose.midioDrawX + 30, sim.midio.groundY - 245, sim.timeMs);
-    }
-    this.epicycles.draw(ctx, sim.timeMs);
-    // Everything from here down draws under the fixed ground transform
-    // biomeManager.draw() switched to before painting the ground -- see
-    // groundView's own comment above. Sized to groundView.stage (also
-    // fixed), not the zoomed `stage`, so full-bleed effects match the
-    // transform actually in effect.
+    // Milestone numbers obscured the cast on screen. Their gold flash
+    // and grounded pirouette remain the visible reward.
     this._drawDropShockwave(ctx, groundView.stage, sim, pose);
 
     if (contactShadowsEnabled && sim.midasus && sim.midasus.voyage.depth <= 0) {
@@ -406,7 +368,7 @@ export class Renderer {
       // Midasus.draw never sets ctx.globalAlpha to an absolute value
       // internally (verified directly), so an outer multiply here is safe
       // and cheaper than threading a new param through her whole draw path.
-      const voyageMul = sim.focus ? sim.focus.mul('voyage') : 1;
+      const voyageMul = sim.focus ? Math.max(0.92, sim.focus.mul('voyage')) : 1;
       if (voyageMul < 1) { ctx.save(); ctx.globalAlpha *= voyageMul; }
       sim.midasus.draw(ctx, particleMul, worldLights);
       if (voyageMul < 1) ctx.restore();
@@ -987,7 +949,8 @@ export class Renderer {
     // 4) Add the blurred highlights back onto the real frame, upscaled --
     // the upscale itself softens the bloom further, which is the point.
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    // Screen leaves headroom in already bright pixels, unlike summed light.
+    ctx.globalCompositeOperation = 'screen';
     ctx.globalAlpha = strength;
     ctx.drawImage(b, 0, 0, canvas.width, canvas.height);
     ctx.restore();
@@ -1066,7 +1029,9 @@ export class Renderer {
     this._lastShakeY = camera.shakeY;
 
     const perf = sim.perf;
-    if (perf && !perf.heavyPostFx) {
+    // Full-frame history copies compete with the current pose. Let go of
+    // the optional camera smear before reducing stage resolution.
+    if (perf && (!perf.heavyPostFx || perf.level >= 2)) {
       this._motionHistory = null;
       return;
     }
@@ -1177,11 +1142,11 @@ export class Renderer {
   _drawContactShadow(ctx, s) {
     if (s.alpha <= 0.002 || s.rx <= 0.5) return;
     ctx.save();
-    ctx.globalAlpha = s.alpha;
+    ctx.globalAlpha = s.alpha * 0.85;
     ctx.globalCompositeOperation = 'multiply';
     ctx.fillStyle = '#0a0a12';
     ctx.beginPath();
-    ctx.ellipse(s.cx, s.cy, s.rx, s.ry, 0, 0, Math.PI * 2);
+    ctx.ellipse(s.cx, s.cy, s.rx, s.ry * 0.78, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -1216,72 +1181,31 @@ export class Renderer {
     // there is no usable grid yet, and midioMotion then returns a pulse of
     // exactly 1: a pulse off the beat is worse than no pulse.
     const motion = midioMotion(tSec, clamp01(melt / 8), motionScale, beatPhase01);
-    const pulse = motion.pulseScale;
-    const transform = {
-      tx: pose.midioDrawX, ty: pose.midioY + motion.hoverPx,
-      rot: ((pose.leanDeg + motion.precessDeg) * Math.PI) / 180,
-      scaleX: pose.scaleX * MIDIO_DRAW_SCALE * breathe * pulse * (1 + 0.25 * apoProgress),
-      scaleY: pose.scaleY * MIDIO_DRAW_SCALE * breathe * pulse * (1 + 0.25 * apoProgress),
-      // Rare shared transition tumble (see EnsembleDirector.maybeTumble) --
-      // 0 outside of a move, so this is a no-op almost all the time.
-      rotX: ensemble ? ensemble.rotX(0) : 0,
-      rotY: ensemble ? ensemble.rotY(0) : 0,
-    };
-    // Midasus style: he wears his eased spectral key-hue (baseHue); the
-    // milestone gold flash still ignites him toward gold (48) on top of it.
-    const hue = flash > 0 ? easeHueDeg(baseHue, REWARD_HUE, flash) : baseHue;
-    // Pale, bright -- the same "pale, never candy" treatment Midasus's
-    // core uses, not the old narrow near-white gold. The color law: his
-    // hue itself (baseHue, above) stays MIDIO_IDENTITY_HUE even through
-    // the Apotheosis -- only saturation/lightness climb with it now.
+    const lead = performer?.leadStrength ?? 0;
+    const transform = crystalPose(pose, motion.hoverPx, motion.precessDeg,
+      breathe * motion.pulseScale, ensemble, motionScale);
+    // Keep the crystal blue during the brief gold reward glint.
+    const hue = flash > 0 ? easeHueDeg(baseHue, REWARD_HUE, flash * 0.22) : baseHue;
     const dials = this._styleDials || styleDials('classic');
+    const charge = clamp01(lead + 0.45 * (performer?.holdGlow || 0) + 0.3 * apoProgress) * motionScale;
     const options = {
-      satBase: 32 + flash * 40 + 18 * apoProgress,
-      lightBase: 72 + flash * 12 + 8 * apoProgress,
-      widthBase: dials.widthBase,
-      widthGlow: dials.widthGlow,
-      rimAmount: dials.rimAmount,
-      // Movement VII: the celestial (and, per LightField's secondary
-      // sources, a nearby kick-glow pulse or Midasus's own core) actually
-      // lights him now instead of this array only ever being computed.
+      satBase: 74 + 15 * charge,
+      lightBase: 81 + 5 * charge,
+      alpha: 1,
+      glowBoost: 11,
+      widthBase: 2.45,
+      widthGlow: 1.4 + 0.5 * charge,
+      rimAmount: dials.rimAmount * 0.36,
       lights,
     };
-    const outlineOpts = { widthAdd: dials.outlineWidthAdd };
-
-    // Modal vibration: rim vertices ride the performer's ring-down field.
-    // Rest lengths stay the undisplaced ones, so the wobble reads as edge
-    // deformation and lights up the glow automatically. Below the morph
-    // threshold this stays on the original 9-rim MIDIO_BODY untouched;
-    // the Apotheosis swaps in the 18-rim folded/unfolded blend, whose own
-    // lengthening edges (relative to the FOLDED rest lengths) add the
-    // unfolding glow on top of the modal one.
-    const hub = MIDIO_BODY.vertices[0];
-    const bodyBase = apoProgress > 0.001 ? lerpMesh(MIDIO_APOTHEOSIS_FOLDED, MIDIO_APOTHEOSIS_UNFOLDED, apoProgress) : MIDIO_BODY;
-    const bodyRest = apoProgress > 0.001 ? this._apoBodyRest : this._midioBodyRest;
-    const bodyMesh = meltMesh(
-      displaceMeshRadial(bodyBase, hub.x, hub.y, performer ? performer.modal : null),
-      hub.x, hub.y, tSec, melt, 1,
-    );
-
-    // Stellar under-glow (Midasus's own trick): a blurred, larger, additive
-    // copy of the body drawn first so he reads like an instrument catching
-    // light, not a flat outline -- brighter on fever and right on the beat.
-    const excitement = clamp01(melt / 8); // vibe/fever/apotheosis "melt" doubles as how hard he's glowing
-    const glowAlpha = capFlashAlpha(
-      (0.14 + 0.22 * excitement + 0.28 * breatheBeatFlash) * dials.glowHaloMul * focusMul,
-      reducedFlash,
-    );
-    if (glowAlpha > 0.02) {
-      const glowCenter = applyTransform(hub, transform);
-      drawGlowHalo(
-        ctx, glowCenter.x, glowCenter.y,
-        24 * transform.scaleX, 30 * transform.scaleY,
-        hue, glowAlpha, { sat: 38, light: 74 },
-      );
-    }
-    // The crisp pass carries an ink contour underneath so his silhouette
-    // stays razor-edged against his own under-glow (and soft sculpted fill).
-    drawMeshPart(ctx, bodyMesh, bodyRest, transform, hue, { ...options, outline: outlineOpts });
+    const outlineOpts = { widthAdd: 2.15, color: 'rgba(6,9,35,0.80)' };
+    const bodyMesh = crystalCut(performer, apoProgress, melt / 8, motionScale);
+    const glowCenter = applyTransform(MIDIO_BODY.vertices[0], transform);
+    const glowAlpha = capFlashAlpha((0.1 + 0.20 * charge + 0.08 * breatheBeatFlash)
+      * dials.glowHaloMul * focusMul, reducedFlash);
+    drawGlowHalo(ctx, glowCenter.x, glowCenter.y, 80, 80, hue, glowAlpha);
+    drawCrystalFacets(ctx, bodyMesh, transform, hue, charge, performer?.leadPitch || 0, tSec);
+    drawMeshPart(ctx, bodyMesh, this._midioBodyRest, transform, hue, { ...options, outline: outlineOpts });
 
     // The iris leans toward whatever Gaze picked this step (the incoming
     // obstacle, Midasus, or the celestial), scaled by blink * openness --
@@ -1334,67 +1258,6 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Kick ignition: the sigil flashes additively right on the beat.
-    const beatFlash = performer ? performer.beatFlash : 0;
-    if (beatFlash > 0.03) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      drawMeshPart(ctx, bodyMesh, this._midioBodyRest, transform, hue, {
-        alpha: capFlashAlpha(0.65 * beatFlash, reducedFlash), satBase: 70, lightBase: 74, widthBase: 2.4,
-      });
-      ctx.restore();
-    }
-
-    // Hold-slide charge: beatFlash's additive shape, but sustained — it
-    // lights when a hold arms and brightens with every paid tick.
-    const holdGlow = performer ? performer.holdGlow : 0;
-    if (holdGlow > 0.03) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      drawMeshPart(ctx, bodyMesh, this._midioBodyRest, transform, hue, {
-        alpha: capFlashAlpha(0.5 * holdGlow, reducedFlash), satBase: 80, lightBase: 70, widthBase: 2.0,
-      });
-      ctx.restore();
-    }
-  }
-
-  /** Motion-streak ghosts trailing a fast jump (follow-up item 6). */
-  _drawMidioAfterimages(ctx, performer, midioX, baseHue = MIDIO_IDENTITY_HUE) {
-    const frames = performer.afterimages;
-    const n = frames.length;
-    if (n === 0) return;
-    ctx.save();
-    for (let i = 0; i < n; i++) {
-      const f = frames[i];
-      const alpha = 0.28 * ((i + 1) / n);
-      ctx.globalAlpha = alpha;
-      drawMeshPart(ctx, MIDIO_MESH, this._midioRestLengths, {
-        tx: midioX, ty: f.y, rot: (f.rot * Math.PI) / 180,
-        scaleX: f.scaleX * MIDIO_DRAW_SCALE, scaleY: f.scaleY * MIDIO_DRAW_SCALE,
-      }, baseHue, { alpha: 1, satBase: 22, lightBase: 64 });
-    }
-    ctx.restore();
-  }
-
-  /** Apotheosis-only: gold, beat-quantized afterimages (captured on every
-   * kick while transformed, independent of MidioPerformer's airborne-only
-   * trick-jump streaks above). */
-  _drawGoldAfterimages(ctx, performer, midioX, nowMs) {
-    const frames = performer.goldAfterimages;
-    if (!frames.length) return;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (const f of frames) {
-      const age = clamp01((nowMs - f.bornMs) / GOLD_AFTERIMAGE_LIFE_MS);
-      const alpha = 0.4 * (1 - age);
-      if (alpha <= 0) continue;
-      ctx.globalAlpha = alpha;
-      drawMeshPart(ctx, MIDIO_MESH, this._midioRestLengths, {
-        tx: midioX, ty: f.y, rot: (f.rot * Math.PI) / 180,
-        scaleX: f.scaleX * MIDIO_DRAW_SCALE, scaleY: f.scaleY * MIDIO_DRAW_SCALE,
-      }, REWARD_HUE, { alpha: 1, satBase: 85, lightBase: 68 });
-    }
-    ctx.restore();
   }
 }
 
@@ -1411,7 +1274,8 @@ export function bloomStrength(hype, fever, reducedFlash = false, openingGain = 1
   const slam = hype ? hype.slam : 0;
   const surge = hype ? hype.surge : 0;
   const feverLevel = fever ? fever.level : 0;
-  const reactive = capFlashAlpha(0.45 * slam + 0.35 * surge + 0.3 * feverLevel, reducedFlash);
+  const reactive = capFlashAlpha(0.15 * slam + 0.1 * surge + 0.08 * feverLevel, reducedFlash)
+    * (reducedFlash ? 0.25 : 1);
   // The base glow is unconditional, which meant a song fading in from silence
   // still opened on a fully bloomed frame -- the single loudest thing on
   // screen at t=0, and the one least justified by anything audible.

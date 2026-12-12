@@ -64,6 +64,16 @@ export class BeatAnchor {
     this._confidenceFloor = 0; // latched once a real pass has been supplied
     this._sessionStartMs = -Infinity;
     this._metricalTapCount = 0; // metrical taps seen so far THIS session
+    this._lastGridBarMs = null;
+  }
+
+  /** Follow the recorded downbeat until a human supplies a phase. Update
+   * only on entering a new bar so a correction from SyncMonitor can stand
+   * between downbeats. The period is supplied separately by setSongBeatMs. */
+  followBar(ms) {
+    if (this._history.length || this._lastGridBarMs === ms) return;
+    this._lastGridBarMs = ms;
+    this.anchorMs = ms;
   }
 
   /** The song's own beat length can become known/change (e.g. a fresh song

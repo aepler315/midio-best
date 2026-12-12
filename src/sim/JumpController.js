@@ -333,6 +333,13 @@ export class JumpController {
     this._launchOrRetarget(evt, tMs, { forceTakeoff: true });
   }
 
+  /** A planned leap between two actual onsets, independent of the kick EMA.
+   * The ensemble leaves a full arc of run-up so this never cuts a jump. */
+  performArc({ tMs, endMs, height, vel }) {
+    this.lastLaunchVel = vel;
+    this._launch(tMs, height, endMs - tMs);
+  }
+
   /**
    * Double jump: a tap before the character hits the ground relaunches the
    * arc from the CURRENT height — C0-continuous, no teleport. The new arc's
