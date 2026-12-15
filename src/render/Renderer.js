@@ -244,6 +244,7 @@ export class Renderer {
     // so the celestial layers keep their original size and alignment.
     const skyView = {
       stage: groundStage,
+      inset: SHAKE_MARGIN_PX,
       apply: () => ctx.setTransform(
         sxFixed, 0, 0, syFixed, -SHAKE_MARGIN_PX * sxFixed, -SHAKE_MARGIN_PX * syFixed,
       ),

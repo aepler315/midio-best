@@ -34,6 +34,30 @@ function fillBeam(ctx, x, y, theta, halfAngle, length) {
   ctx.fill();
 }
 
+// A two-tone face with a single lit edge. The fold follows the level about
+// 280 ms ago, so sustained chords settle and attacks open the fabric.
+function facet(ctx, x, y, tipX, tipY, fold, depth, detail) {
+  const ridgeX = x + (tipX - x) * fold;
+  const ridgeY = y + (tipY - y) * fold;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(ridgeX, ridgeY - depth);
+  ctx.lineTo(tipX, tipY);
+  ctx.lineTo(ridgeX, ridgeY + 0.55 * depth);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(ridgeX, ridgeY - depth);
+  ctx.lineTo(tipX, tipY);
+  ctx.stroke();
+  if (detail) {
+    ctx.lineTo(ridgeX, ridgeY);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
 export class StageAtmosphere {
   constructor(seed) {
     this.phase = mulberry32(seed ^ 0x39cf1)() * 2 * Math.PI;
@@ -62,21 +86,80 @@ export class StageAtmosphere {
     return this.kickVelocity * strength;
   }
 
+  // An open, faceted arch above the cast and one folded fan in each wing.
+  // Both are drawn in the fixed sky view, behind the opaque moon and land.
+  drawFacets(ctx, { width, height }, { lights, hue, gain, reducedFlash, fullEffects }, inset = 0) {
+    if (!lights || reducedFlash || gain * lights.level <= 0.01) return;
+    const { arch, wings, level, bands, pans, echoes } = lights;
+    if (arch + wings < 0.01) return;
+    const strength = (ctx.globalAlpha ?? 1) * gain * level;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.lineJoin = 'round';
+    ctx.translate(width / 2, inset);
+    // Preserve an empty center on tall viewports and bound path count
+    // when the performance governor sheds detailed sky effects.
+    const h = height - 2 * inset, w = width - 2 * inset;
+    const scale = Math.min(h, w * 0.62);
+    const side = w / (2 * scale);
+    const extent = Math.min(0.49, side * 0.60);
+    ctx.scale(scale, h);
+    ctx.lineWidth = 0.0023;
+    const step = fullEffects ? 1 : 2;
+    for (const dir of [-1, 1]) {
+      const tint = lerpHue(dir < 0 ? 185 : 275, hue, 0.16);
+      ctx.fillStyle = color(tint, 69, 0.34);
+      ctx.strokeStyle = color(tint, 84, 0.94);
+      ctx.save();
+      ctx.scale(dir, 1);
+      for (let j = 0; j < bands.length; j += step) {
+        const u = (j + 0.5 * step) / bands.length;
+        const tilt = dir * pans[j];
+        const rise = bands[j] * (0.78 + 0.22 * tilt);
+        const fold = 0.42 + 0.24 * echoes[j];
+        if (arch > 0.01) {
+          ctx.globalAlpha = strength * arch;
+          ctx.save();
+          ctx.translate(0, 0.37);
+          ctx.rotate(-Math.PI / 2 + u * 1.24);
+          facet(ctx, 0.164 + 0.025 * echoes[j], 0, 0.24 + 0.084 * rise,
+            0.018 * tilt + 0.009, fold, 0.018 * step, fullEffects);
+          ctx.restore();
+        }
+        if (wings > 0.01) {
+          ctx.globalAlpha = strength * wings;
+          const y = 0.096 + 0.245 * u;
+          facet(ctx, side - extent, y, side - extent * (0.43 - 0.35 * rise),
+            y + 0.125 * (u - 0.53) - 0.018 * tilt, fold, 0.024 * step, fullEffects);
+        }
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   // The terrain plates paint over these searchlights and mask their bases.
   drawBeams(ctx, { width, height }, lakeY, {
     timeMs, hue, gain, reducedFlash, fullEffects, stereoPan = 0, stereoSpread = 0, spectralBurst = 0,
+    lights,
   }) {
     if (gain <= 0.01) return;
     const pulse = this.pulseAt(timeMs, reducedFlash);
-    const sweep = reducedFlash ? 0 : Math.sin(timeMs / 1900 + this.phase);
+    const live = !reducedFlash && lights;
+    const lead = live ? lights.level * lights.beams : 1;
+    if (lead <= 0.01 && !pulse) return;
+    const sweep = reducedFlash ? 0 : live
+      ? lights.bands[2] - lights.echoes[2]
+      : Math.sin(timeMs / 1900 + this.phase);
     // Steer both cones toward the louder side. A diffuse mix opens the
     // pair outward and short-lived spectral detail tightens each cone.
-    // Leave the kick accents and all light levels alone.
+    // Kick accents have their own envelope and survive a change of lead.
     const aim = reducedFlash ? 0 : 0.29 * stereoPan;
     const opening = reducedFlash ? 0 : 0.30 * stereoSpread;
     const focus = reducedFlash ? 1 : 1 - 0.5 * clamp01(2 * spectralBurst);
     const y = lakeY - 0.012 * height;
     const length = height * 0.85;
+    const strength = (ctx.globalAlpha ?? 1) * gain;
     ctx.save();
     ctx.globalCompositeOperation = flashCompositeOp(reducedFlash);
     for (let i = 0; i < BEAMS.length; i++) {
@@ -87,14 +170,14 @@ export class StageAtmosphere {
       const tint = lerpHue(beam.hue, hue, 0.20);
       const g = ctx.createLinearGradient(x, y, x - Math.sin(theta) * length, y + Math.cos(theta) * length);
       g.addColorStop(0, color(tint, 73, 0.42));
-      g.addColorStop(0.22, color(tint, 66, 0.36));
-      g.addColorStop(0.68, color(tint, 61, 0.15));
+      g.addColorStop(0.22, color(tint, 66, live ? 0.53 : 0.36));
+      g.addColorStop(0.68, color(tint, 61, live ? 0.32 : 0.15));
       g.addColorStop(1, color(tint, 61, 0));
       ctx.fillStyle = g;
-      ctx.globalAlpha = gain * (0.35 + 0.25 * accent);
+      ctx.globalAlpha = strength * ((live ? 0.74 : 0.35) * lead + 0.25 * accent);
       fillBeam(ctx, x, y, theta, 0.14 * focus, length);
       if (fullEffects || accent > 0.02) {
-        ctx.globalAlpha = gain * (0.17 + 0.58 * accent);
+        ctx.globalAlpha = strength * ((live ? 0.41 : 0.17) * lead + 0.58 * accent);
         fillBeam(ctx, x, y, theta, 0.035 * focus, length);
       }
     }

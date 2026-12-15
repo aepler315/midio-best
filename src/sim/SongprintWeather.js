@@ -1,4 +1,5 @@
 import { clamp, clamp01, lerp, smoothstep } from '../utils/math.js';
+import { sampleStageLights } from '../audio/songprint/stageLights.js';
 
 const SEASONS = [
   ['winter', 177, 214, 238],
@@ -112,7 +113,7 @@ export function createSongprintWeather(descriptor) {
     frames[i].windTravel = windTravel;
   }
   return {
-    frames, sliceSeconds, durationSeconds,
+    frames, sliceSeconds, durationSeconds, lights: descriptor.lights,
     startSeconds: Number.isFinite(startSeconds) ? Math.max(0, startSeconds) : 0,
   };
 }
@@ -151,6 +152,7 @@ export function sampleSongprintWeather(timeline, songSec, gain, out) {
   out.stereoPan = active ? lerp(a.stereoPan, b.stereoPan, blend) * active : 0;
   out.stereoSpread = lerp(a.stereoSpread, b.stereoSpread, blend) * active;
   out.spectralBurst = lerp(a.spectralBurst, b.spectralBurst, blend) * active;
+  out.stageLights = sampleStageLights(timeline.lights, localSec, active);
   out.seasonStrength01 = active;
   let best = -1, r = 0, g = 0, blue = 0;
   for (let i = 0; i < SEASONS.length; i++) {

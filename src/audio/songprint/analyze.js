@@ -17,6 +17,7 @@
 // same audio" into "completely different output"; a continuous measurement
 // turns it into "almost the same output".
 import { createFft, hann, resample, dctMatrix } from './dsp.js';
+import { BANDS_PER_FACET, FACETS, scoreStageLights } from './stageLights.js';
 
 export const DESCRIPTOR_VERSION = 2;
 
@@ -46,7 +47,7 @@ const LEVEL_FLOOR = 0.2;
 
 /** Tone bands: log-spaced, 50 Hz .. 8 kHz -- inside what every common lossy
  *  codec keeps, so a re-encode cannot move the colour. */
-const TONE_BANDS = 24, TONE_LO = 50, TONE_HI = 8000;
+const TONE_BANDS = FACETS * BANDS_PER_FACET, TONE_LO = 50, TONE_HI = 8000;
 
 /** Angle of each pitch class on the circle of fifths (C=0, G=1/12 turn, ...). */
 export function fifthsAngle(pc) { return (2 * Math.PI * ((7 * pc) % 12)) / 12; }
@@ -268,6 +269,7 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
   const toneE = new Float32Array(frames * TONE_BANDS);
   const framePower = new Float64Array(frames);
   const framePan = new Float32Array(frames), frameSpread = new Float32Array(frames);
+  const balance = new Float32Array(frames * FACETS);
   const re = new Float64Array(WINDOW), im = new Float64Array(WINDOW);
   const spec0 = new Float64Array(kHi + 1), spec1 = new Float64Array(kHi + 1);
 
@@ -285,6 +287,12 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
       if (i >= -1) {
         if (i >= 0) toneE[tRow + i] += e * tW0[k];
         if (i + 1 < TONE_BANDS) toneE[tRow + i + 1] += e * tW1[k];
+        // The spare FFT plane holds half of R² - L² on the stereo path.
+        // Pool with the same weights as the mid + side power above.
+        if (side) {
+          if (i >= 0) balance[f * FACETS + Math.floor(i / BANDS_PER_FACET)] += spec1[k] * tW0[k];
+          if (i + 1 < TONE_BANDS) balance[f * FACETS + Math.floor((i + 1) / BANDS_PER_FACET)] += spec1[k] * tW1[k];
+        }
         total += e;
       }
     }
@@ -311,6 +319,7 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
         spec0[k] = r0 * r0 + i0 * i0 + r1 * r1 + i1 * i1;
         const lRe = r0 + r1, lIm = i0 + i1, rRe = r0 - r1, rIm = i0 - i1;
         const left = lRe * lRe + lIm * lIm, right = rRe * rRe + rIm * rIm;
+        spec1[k] = 0.5 * (right - left);
         ll += left;
         rr += right;
         lr += lRe * rRe + lIm * rIm;
@@ -525,6 +534,10 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
     chroma,
     tone,
     stage,
+    lights: scoreStageLights({
+      toneE, framePower, frameSpread, balance, songPower,
+      stepSec: frameSeconds, firstSec: 0.5 * WINDOW / RATE,
+    }),
     keyAngle: Math.atan2(cy, cx),
     keyStrength: psum > 0 ? Math.hypot(cx, cy) / psum : 0,
     tuningCents: tuning * 100,
