@@ -63,10 +63,18 @@ export class StageAtmosphere {
   }
 
   // The terrain plates paint over these searchlights and mask their bases.
-  drawBeams(ctx, { width, height }, lakeY, { timeMs, hue, gain, reducedFlash, fullEffects }) {
+  drawBeams(ctx, { width, height }, lakeY, {
+    timeMs, hue, gain, reducedFlash, fullEffects, stereoPan = 0, stereoSpread = 0, spectralBurst = 0,
+  }) {
     if (gain <= 0.01) return;
     const pulse = this.pulseAt(timeMs, reducedFlash);
     const sweep = reducedFlash ? 0 : Math.sin(timeMs / 1900 + this.phase);
+    // Steer both cones toward the louder side. A diffuse mix opens the
+    // pair outward and short-lived spectral detail tightens each cone.
+    // Leave the kick accents and all light levels alone.
+    const aim = reducedFlash ? 0 : 0.29 * stereoPan;
+    const opening = reducedFlash ? 0 : 0.30 * stereoSpread;
+    const focus = reducedFlash ? 1 : 1 - 0.5 * clamp01(2 * spectralBurst);
     const y = lakeY - 0.012 * height;
     const length = height * 0.85;
     ctx.save();
@@ -75,7 +83,7 @@ export class StageAtmosphere {
       const beam = BEAMS[i];
       const x = width * beam.x;
       const accent = i === this.pulseBank ? pulse : 0;
-      const theta = Math.PI + beam.angle + (i === 0 ? sweep : -sweep) * 0.19;
+      const theta = Math.PI + beam.angle + aim + (i === 0 ? 1 : -1) * (sweep * 0.19 - opening);
       const tint = lerpHue(beam.hue, hue, 0.20);
       const g = ctx.createLinearGradient(x, y, x - Math.sin(theta) * length, y + Math.cos(theta) * length);
       g.addColorStop(0, color(tint, 73, 0.42));
@@ -84,10 +92,10 @@ export class StageAtmosphere {
       g.addColorStop(1, color(tint, 61, 0));
       ctx.fillStyle = g;
       ctx.globalAlpha = gain * (0.35 + 0.25 * accent);
-      fillBeam(ctx, x, y, theta, 0.14, length);
+      fillBeam(ctx, x, y, theta, 0.14 * focus, length);
       if (fullEffects || accent > 0.02) {
         ctx.globalAlpha = gain * (0.17 + 0.58 * accent);
-        fillBeam(ctx, x, y, theta, 0.035, length);
+        fillBeam(ctx, x, y, theta, 0.035 * focus, length);
       }
     }
     ctx.restore();

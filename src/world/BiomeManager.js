@@ -2123,6 +2123,9 @@ export class BiomeManager {
       fullEffects: phenomenaFull,
       cloud: weather?.cloud01,
       storm: weather?.storm01,
+      stereoPan: weather?.stereoPan,
+      stereoSpread: weather?.stereoSpread,
+      spectralBurst: weather?.spectralBurst,
     };
     if (stageAir) this.stageAtmosphere.drawBeams(ctx, canvas, canvas.height * 0.64, stageAir);
 

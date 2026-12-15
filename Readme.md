@@ -35,6 +35,7 @@ The **Stage** setting changes the internal render resolution. It defaults to 108
 - **The trio.** Lead attacks open Midio’s facets. Low notes change Broshi’s stride and launch bounds. Harmony and held tones steer Midasus and the satellites. The score reserves room for exchanges and brings the trio together at returning choruses and the song’s apex.
 - **Landscape and weather.** Four parallax ranges, a dancing seven-band horizon, a second celestial ridge and a refracted mirage move at different rates. Songprint, the current key and section changes guide the light and weather.
 - **Stage lighting.** A backed moon occludes the starfield. Beams follow the cast from the celestial anchor. Contact shadows, dust, landing rings and reflected light tie both runners to the runway. Adaptive rendering reduces optional passes and backing resolution under load.
+- **Searchlights.** The pair behind the ridges leans toward the louder side of the midrange (180–4,500 Hz). When the channels carry different material, the beams open outward. Short-lived spectral changes narrow each beam, including on mono recordings. Songprint smooths these cues over phrases while kicks keep their own quick accents. Reduced flash holds the pair steady and the 8-bit presets omit it.
 - **Rendering.** Canvas 2D composes the world and performers. `?renderer=webgl` enables a WebGL2 post-processing overlay with a Canvas fallback. `?dev=1` enables the backtick debug overlay and the `V` shortcut for the optional vision loop.
 
 ## Run locally

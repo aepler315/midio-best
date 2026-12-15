@@ -6,10 +6,11 @@ import { mixToMono } from './AudioAdapter.js';
  */
 export async function analyzeSongprint(audioBuffer, { signal } = {}) {
   signal?.throwIfAborted();
-  const worker = new Worker(
-      typeof __SONGPRINT_WORKER__ !== 'undefined' ? __SONGPRINT_WORKER__ : new URL('./songprint/worker.js', import.meta.url),
-      { type: 'module' },
-    );
+  // Chromium blocks module workers from opaque file:// origins. The
+  // portable build already bundles every import into a standalone blob.
+  const worker = typeof __SONGPRINT_WORKER__ !== 'undefined'
+    ? new Worker(__SONGPRINT_WORKER__)
+    : new Worker(new URL('./songprint/worker.js', import.meta.url), { type: 'module' });
 
   return new Promise((resolve, reject) => {
     const cleanup = () => {
