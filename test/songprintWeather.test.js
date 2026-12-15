@@ -79,6 +79,32 @@ test('playing a transposed composition preserves the relative Songprint sky', ()
   }
 });
 
+test('stage cues follow the trimmed playhead, survive seeks and clear on song replacement', () => {
+  const print = descriptor({ startSeconds: 3 });
+  print.stage = {
+    pan: new Float32Array(print.slices).fill(-1, 0, 15).fill(1, 15),
+    spread: new Float32Array(print.slices).fill(0.75),
+    burst: new Float32Array(print.slices).fill(0.5),
+  };
+  const weather = new WeatherDirector();
+  weather.setSongprint(print);
+  assert.equal(at(weather, 2).stereoPan, 0);
+  const before = at(weather, 17.5);
+  assert.equal(before.stereoPan, -1);
+  assert.equal(before.stereoSpread, 0.75);
+  assert.equal(before.spectralBurst, 0.5);
+  assert.equal(at(weather, 18).stereoPan, 0);
+  assert.equal(at(weather, 18.5).stereoPan, 1);
+  assert.equal(at(weather, 18.5, { unravel: 1 }).spectralBurst, 0);
+  weather.seekTo();
+  assert.deepEqual(at(weather, 17.5), before);
+  weather.setSongprint(descriptor());
+  const legacy = at(weather, 17.5);
+  assert.equal(legacy.stereoPan, 0);
+  assert.equal(legacy.stereoSpread, 0);
+  assert.equal(legacy.spectralBurst, 0);
+});
+
 test('an authored precipitation cue takes precedence until another playback position is selected', () => {
   const weather = new WeatherDirector();
   weather.setSongprint(descriptor());

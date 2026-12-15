@@ -2003,6 +2003,20 @@ export class BiomeManager {
     const weather = this._songprintActive() ? this.weatherState : null;
     const phase = this.songTerrain?.phase ?? ((this.songTerrain?.seed >>> 0) % 997) / 997;
     const opening = this.openingGain * (1 - clamp01(this.unravel));
+    const { r, g, b } = hexToRgb(mandalaColor);
+    const stageAir = perf?.retro ? null : {
+      timeMs: this.tSec * 1000,
+      hue: rgbToHsl(r, g, b).h,
+      gain: clamp01((0.60 + 0.40 * dn.night) * opening),
+      reducedFlash: this.reducedFlash,
+      fullEffects: phenomenaFull,
+      cloud: weather?.cloud01,
+      storm: weather?.storm01,
+      stereoPan: weather?.stereoPan,
+      stereoSpread: weather?.stereoSpread,
+      spectralBurst: weather?.spectralBurst,
+      lights: this.reducedFlash ? null : weather?.stageLights,
+    };
     if (skyView) {
       ctx.save();
       skyView.apply();
@@ -2044,7 +2058,8 @@ export class BiomeManager {
 
     // Hybrid sky wire: mandala / ribbon / weaver scale with skyWireAlpha
     // (Soft ~0.38, Neon ~0.72) so geometry feels musical without striping.
-    const skyA = Math.max(0.72, styleDials(this.visualStyle).skyWireAlpha ?? 1);
+    const backdrop = 1 - 0.45 * (stageAir?.lights?.level ?? 0);
+    const skyA = Math.max(0.72, styleDials(this.visualStyle).skyWireAlpha ?? 1) * backdrop;
     // Spirograph resonance mandala, centered on the celestial body so it
     // reads as the sun/moon itself resonating with the track.
     // Midasus's sky voyage and the ambient connect-the-dots constellations,
@@ -2064,7 +2079,7 @@ export class BiomeManager {
       const ridgeA = styleDials(this.visualStyle).spaceRidgeAlpha ?? 1;
       if (ridgeA > 0.02) {
         ctx.save();
-        ctx.globalAlpha = ridgeA * (phenomenaFull ? 1 : 0.4);
+        ctx.globalAlpha = ridgeA * (phenomenaFull ? 1 : 0.4) * backdrop;
         this.spaceRidge.draw(ctx, skyCanvas, spaceCol, this.tSec, this.reducedFlash);
         ctx.restore();
       }
@@ -2076,7 +2091,12 @@ export class BiomeManager {
     if (skyA > 0.02) this.weaver.draw(ctx, skyCanvas, this.reducedFlash, nightAlphaMul);
     if (phenomenaFull) this.meteors.draw(ctx, skyCanvas, this.reducedFlash); // reward volleys, same deep-sky depth, occluded by the ranges drawn below
 
-
+    // Songprint lights use the same sky projection and share the same
+    // occluders. Keep the old land-space beams for unscored recordings.
+    if (stageAir?.lights) {
+      this.stageAtmosphere.drawFacets(ctx, skyCanvas, stageAir, skyView?.inset);
+      this.stageAtmosphere.drawBeams(ctx, skyCanvas, skyCanvas.height * 0.64, stageAir);
+    }
     this._drawFrameCelestial(ctx, skyCanvas, A, B, t);
     // Both are pure background phenomena (a ~700-point spirograph path and a
     // ~420-point attractor trail redrawn every frame) -- real atmosphere but
@@ -2114,17 +2134,7 @@ export class BiomeManager {
       this.reducedFlash, phenomenaFull, phrase);
     if (phenomenaFull) this._drawSpectrumMassif(ctx, canvas, travel, A, B, t);
 
-    const { r, g, b } = hexToRgb(mandalaColor);
-    const stageAir = perf?.retro ? null : {
-      timeMs: this.tSec * 1000,
-      hue: rgbToHsl(r, g, b).h,
-      gain: clamp01((0.60 + 0.40 * dn.night) * this.openingGain * (1 - this.unravel)),
-      reducedFlash: this.reducedFlash,
-      fullEffects: phenomenaFull,
-      cloud: weather?.cloud01,
-      storm: weather?.storm01,
-    };
-    if (stageAir) this.stageAtmosphere.drawBeams(ctx, canvas, canvas.height * 0.64, stageAir);
+    if (stageAir && !stageAir.lights) this.stageAtmosphere.drawBeams(ctx, canvas, canvas.height * 0.64, stageAir);
 
     // Four depths share one harmonic palette but have independent shapes,
     // parallax, delayed transients and rim colors. Return to the original

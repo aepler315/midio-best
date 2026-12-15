@@ -1,5 +1,5 @@
 // Upstream Songprint analysis: https://github.com/aepler315/songprint-neon/tree/b0c4051a66f0d2a9f83315483a1b8ff171455ef6/src
-// Midio adds the trim offset so the descriptor can follow the playback clock.
+// Midio adds the trim offset and time-local stage lighting cues.
 // Audio -> descriptor.
 //
 // The descriptor is two independent sets of measurements, split by what they
@@ -17,6 +17,7 @@
 // same audio" into "completely different output"; a continuous measurement
 // turns it into "almost the same output".
 import { createFft, hann, resample, dctMatrix } from './dsp.js';
+import { BANDS_PER_FACET, FACETS, scoreStageLights } from './stageLights.js';
 
 export const DESCRIPTOR_VERSION = 2;
 
@@ -46,7 +47,7 @@ const LEVEL_FLOOR = 0.2;
 
 /** Tone bands: log-spaced, 50 Hz .. 8 kHz -- inside what every common lossy
  *  codec keeps, so a re-encode cannot move the colour. */
-const TONE_BANDS = 24, TONE_LO = 50, TONE_HI = 8000;
+const TONE_BANDS = FACETS * BANDS_PER_FACET, TONE_LO = 50, TONE_HI = 8000;
 
 /** Angle of each pitch class on the circle of fifths (C=0, G=1/12 turn, ...). */
 export function fifthsAngle(pc) { return (2 * Math.PI * ((7 * pc) % 12)) / 12; }
@@ -209,6 +210,28 @@ function trimSilence(midIn, sideIn) {
   return { mid: mid.subarray(a, z), side: side ? side.subarray(a, z) : null, startSeconds: a / RATE };
 }
 
+// Neon B's positive residual over a persistent floor, using Songprint's
+// existing log bands. Time constants in seconds (Neon D) keep the response
+// independent of playback frame rate. This measures change, not drum stems.
+function spectralBursts(toneE, frames) {
+  const rise = 1 - Math.exp(-HOP / (RATE * 0.8));
+  const fall = 1 - Math.exp(-HOP / (RATE * 0.35));
+  const floor = new Float64Array(TONE_BANDS);
+  const burst = new Float32Array(frames);
+  for (let f = 0; f < frames; f++) {
+    let excess = 0, sum = 0;
+    for (let b = 0; b < TONE_BANDS; b++) {
+      const mag = Math.sqrt(toneE[f * TONE_BANDS + b]);
+      if (f === 0) floor[b] = mag;
+      floor[b] += (mag - floor[b]) * (mag > floor[b] ? rise : fall);
+      excess += Math.max(0, mag - floor[b]);
+      sum += mag;
+    }
+    if (sum > 0) burst[f] = excess / sum;
+  }
+  return burst;
+}
+
 /** Descriptor from a mid (and optional side) signal already at RATE. */
 export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn = null } = {}) {
   const validSide = sideIn && sideIn.length === input.length ? sideIn : null;
@@ -245,6 +268,8 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
   const pitchE = new Float32Array(frames * PITCH_BANDS);
   const toneE = new Float32Array(frames * TONE_BANDS);
   const framePower = new Float64Array(frames);
+  const framePan = new Float32Array(frames), frameSpread = new Float32Array(frames);
+  const balance = new Float32Array(frames * FACETS);
   const re = new Float64Array(WINDOW), im = new Float64Array(WINDOW);
   const spec0 = new Float64Array(kHi + 1), spec1 = new Float64Array(kHi + 1);
 
@@ -262,6 +287,12 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
       if (i >= -1) {
         if (i >= 0) toneE[tRow + i] += e * tW0[k];
         if (i + 1 < TONE_BANDS) toneE[tRow + i + 1] += e * tW1[k];
+        // The spare FFT plane holds half of R² - L² on the stereo path.
+        // Pool with the same weights as the mid + side power above.
+        if (side) {
+          if (i >= 0) balance[f * FACETS + Math.floor(i / BANDS_PER_FACET)] += spec1[k] * tW0[k];
+          if (i + 1 < TONE_BANDS) balance[f * FACETS + Math.floor((i + 1) / BANDS_PER_FACET)] += spec1[k] * tW1[k];
+        }
         total += e;
       }
     }
@@ -271,6 +302,7 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
   if (side) {
     // Stereo dual-real FFT: packs mid in re, side in im.
     // |M|^2 + |S|^2 = 0.5 * (|L|^2 + |R|^2), immune to stereo phase inversion.
+    const panLo = Math.ceil(180 / binHz), panHi = Math.floor(4500 / binHz);
     for (let f = 0; f < frames; f++) {
       const off = f * HOP;
       for (let i = 0; i < WINDOW; i++) {
@@ -279,11 +311,30 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
         im[i] = side[off + i] * w;
       }
       fft(re, im);
+      let ll = 0, rr = 0, lr = 0, panL = 0, panR = 0;
       for (let k = 1; k <= kHi; k++) {
         const nk = WINDOW - k;
         const r0 = 0.5 * (re[k] + re[nk]), i0 = 0.5 * (im[k] - im[nk]);
         const r1 = 0.5 * (im[k] + im[nk]), i1 = 0.5 * (re[nk] - re[k]);
         spec0[k] = r0 * r0 + i0 * i0 + r1 * r1 + i1 * i1;
+        const lRe = r0 + r1, lIm = i0 + i1, rRe = r0 - r1, rIm = i0 - i1;
+        const left = lRe * lRe + lIm * lIm, right = rRe * rRe + rIm * rIm;
+        spec1[k] = 0.5 * (right - left);
+        ll += left;
+        rr += right;
+        lr += lRe * rRe + lIm * rIm;
+        if (k >= panLo && k <= panHi) { panL += left; panR += right; }
+      }
+      if (ll + rr > 0) {
+        // Neon A/D/E signed balance, limited to the 180–4500 Hz power
+        // band from Pressure Prints. Stop leakage in a bass-only passage
+        // from steering the lights when the band has <1% of the power.
+        framePan[f] = (panR - panL) / Math.max(panL + panR, 0.01 * (ll + rr));
+        // Neon B/C inter-channel correlation weighted by channel level.
+        // Subtract the energy due to panning from the side power, so a
+        // hard-panned mono voice steers the beams without widening them.
+        const l = Math.sqrt(ll), r = Math.sqrt(rr);
+        frameSpread[f] = Math.sqrt(Math.max(0, 2 * (l * r - lr))) / (l + r);
       }
       accumFrame(f, spec0);
     }
@@ -393,6 +444,12 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
   const lastFraction = Math.min(1, Math.max(1e-3, t1 / dt - (slices - 1)));
   const chroma = new Float32Array(slices * 12);
   const tone = new Float32Array(slices * 3);
+  const frameBurst = spectralBursts(toneE, frames);
+  const stage = {
+    pan: new Float32Array(slices),
+    spread: new Float32Array(slices),
+    burst: new Float32Array(slices),
+  };
   const meanPitch = new Float64Array(PITCH_BANDS);
   const meanTone = new Float64Array(TONE_BANDS);
   const toneFloor = songPower * 1e-7 / TONE_BANDS;
@@ -403,6 +460,7 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
     const fb = Math.min(last, Math.floor((centre + halfSpan - frameOffset) / frameSeconds - 0.5));
     meanPitch.fill(0); meanTone.fill(0);
     let wsum = 0, power = 0;
+    let pan = 0, spread = 0, burst = 0, weight = 0;
     for (let f = fa; f <= fb; f++) {
       const x = ((f + 0.5) * frameSeconds + frameOffset - centre) / halfSpan;
       const w = 0.5 + 0.5 * Math.cos(Math.PI * x);
@@ -410,11 +468,23 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
       for (let b = 0; b < PITCH_BANDS; b++) meanPitch[b] += w * harmPitch[f * PITCH_BANDS + b];
       for (let b = 0; b < TONE_BANDS; b++) meanTone[b] += w * toneE[f * TONE_BANDS + b];
       power += w * framePower[f];
+      // Measure each window before pooling, so alternating hard pans are
+      // not mistaken for simultaneous, independent channels.
+      const level = w * Math.sqrt(framePower[f]);
+      pan += level * framePan[f];
+      spread += level * frameSpread[f];
+      burst += level * frameBurst[f];
+      weight += level;
     }
     if (wsum > 0) {
       for (let b = 0; b < PITCH_BANDS; b++) meanPitch[b] /= wsum;
       for (let b = 0; b < TONE_BANDS; b++) meanTone[b] /= wsum;
       power /= wsum;
+    }
+    if (weight > 0 && power > songPower * 1e-6) {
+      stage.pan[s] = pan / weight;
+      stage.spread[s] = spread / weight;
+      stage.burst[s] = burst / weight;
     }
     for (let pc = 0; pc < 12; pc++) {
       let v = 0;
@@ -463,6 +533,11 @@ export function analyzeSignal(input, width = 0, { lifter = LIFTER, side: sideIn 
     lastFraction,
     chroma,
     tone,
+    stage,
+    lights: scoreStageLights({
+      toneE, framePower, frameSpread, balance, songPower,
+      stepSec: frameSeconds, firstSec: 0.5 * WINDOW / RATE,
+    }),
     keyAngle: Math.atan2(cy, cx),
     keyStrength: psum > 0 ? Math.hypot(cx, cy) / psum : 0,
     tuningCents: tuning * 100,

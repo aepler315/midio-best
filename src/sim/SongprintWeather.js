@@ -1,4 +1,5 @@
 import { clamp, clamp01, lerp, smoothstep } from '../utils/math.js';
+import { sampleStageLights } from '../audio/songprint/stageLights.js';
 
 const SEASONS = [
   ['winter', 177, 214, 238],
@@ -13,7 +14,7 @@ const SEASONS = [
  */
 export function createSongprintWeather(descriptor) {
   if (!descriptor) return null;
-  const { slices, sliceSeconds, chroma, tone, durationSeconds, startSeconds = 0, keyAngle } = descriptor;
+  const { slices, sliceSeconds, chroma, tone, durationSeconds, startSeconds = 0, keyAngle, stage } = descriptor;
   if (!Number.isInteger(slices) || slices < 1 || !Number.isFinite(sliceSeconds) || sliceSeconds <= 0
       || !Number.isFinite(durationSeconds) || durationSeconds <= 0 || !Number.isFinite(keyAngle)
       || chroma?.length !== slices * 12 || tone?.length !== slices * 3) return null;
@@ -51,6 +52,9 @@ export function createSongprintWeather(descriptor) {
       * clamp01(0.19 + 0.32 * change + 0.34 * storm + 0.17 * loudness) * active;
     return {
       warmth, lift, moisture, storm: storm * active, wind, active,
+      stereoPan: clamp(stage?.pan?.[i] || 0, -1, 1) * active,
+      stereoSpread: clamp01(stage?.spread?.[i] || 0) * active,
+      spectralBurst: clamp01(stage?.burst?.[i] || 0) * active,
       moonX: Math.tanh((3.8 * fifthsY + 1.4 * secondY) * scale),
       moonY: Math.tanh((1.7 * fifthsX - 2.6 * secondX) * scale),
     };
@@ -97,6 +101,7 @@ export function createSongprintWeather(descriptor) {
       kind, intensity: intensity * feature.active, seasonWeights,
       cloud: smoothstep(0.25, 0.77, moisture + 0.29 * storm) * feature.active,
       storm, wind: feature.wind,
+      stereoPan: feature.stereoPan, stereoSpread: feature.stereoSpread, spectralBurst: feature.spectralBurst,
       moonX: feature.moonX * feature.active, moonY: feature.moonY * feature.active,
     };
   });
@@ -108,7 +113,7 @@ export function createSongprintWeather(descriptor) {
     frames[i].windTravel = windTravel;
   }
   return {
-    frames, sliceSeconds, durationSeconds,
+    frames, sliceSeconds, durationSeconds, lights: descriptor.lights,
     startSeconds: Number.isFinite(startSeconds) ? Math.max(0, startSeconds) : 0,
   };
 }
@@ -144,6 +149,10 @@ export function sampleSongprintWeather(timeline, songSec, gain, out) {
     + (b.wind - a.wind) * sliceSeconds * fraction ** 3 * (1 - fraction / 2);
   out.moonX = lerp(a.moonX, b.moonX, blend) * active;
   out.moonY = lerp(a.moonY, b.moonY, blend) * active;
+  out.stereoPan = active ? lerp(a.stereoPan, b.stereoPan, blend) * active : 0;
+  out.stereoSpread = lerp(a.stereoSpread, b.stereoSpread, blend) * active;
+  out.spectralBurst = lerp(a.spectralBurst, b.spectralBurst, blend) * active;
+  out.stageLights = sampleStageLights(timeline.lights, localSec, active);
   out.seasonStrength01 = active;
   let best = -1, r = 0, g = 0, blue = 0;
   for (let i = 0; i < SEASONS.length; i++) {
